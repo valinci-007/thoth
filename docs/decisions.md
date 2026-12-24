@@ -1,3 +1,33 @@
 # Decisions
 
 Answers to the plan's open questions and to points the plan left open, recorded as they were made.
+Nothing here changes an on-disk format, a WAL record or a wire message from the plan.
+
+## Layout
+
+- Dependency order, top to bottom: `server`, `exec`, `planner`, `binder`, `sql`, `catalog`, `access`, `txn`, `buffer`, `wal`, `storage`. Two small support packages sit beside them: `errs` (coded errors) and `config`.
+- `Engine` and `Session` live in `internal/server`; the `Execute` seam is the `Executor` interface.
+- Expression evaluation lives in `binder` with the bound expression types; value types and their encodings live in `access`.
+
+## M2 Buffer pool
+
+- Every page change goes through `Pool.Change`, which applies a WAL record to the page. Redo uses the same function, so recovery repeats exactly what happened.
+- A frame is marked dirty just before its WAL record is appended (the plan says after). Otherwise a checkpoint that starts between the two could miss the page.
+- A full pool waits up to about 50 ms for a pin to go away before it fails with 53200.
+
+## M3 Heap and tuples
+
+- The free-space map is built when a table is first written, not for every table at startup.
+- The header's "next page with free space" field stays 0: the in-memory map does that job.
+- Strings cannot contain a zero byte (22021), because the index key encoding ends strings with one.
+
+## M4 SQL
+
+- Quoted identifiers are case-sensitive, unquoted ones are lowercased (the plan's proposal).
+- The command tag for INSERT is `INSERT n`, as in the protocol table, not `INSERT 0 n`.
+- Types are strict. INT widens to DOUBLE, and a string literal is read as a TIMESTAMP where one is needed. Nothing else converts by itself.
+- NULLs sort first, in ORDER BY as in index keys.
+- `TIMESTAMP '...'` literals, column aliases, `t.*`, GROUP BY / ORDER BY by position, and SELECT without FROM are accepted. HAVING, DISTINCT, OFFSET, IN, LIKE, BETWEEN, DEFAULT and INSERT ... SELECT are not part of v1.
+- All statements of one Query are parsed before the first one runs, so a syntax error anywhere means nothing ran.
+- Extra error codes beyond the plan's list are in `internal/errs`.
+- Ids of user tables, indexes and files start at 16.

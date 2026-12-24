@@ -1,0 +1,152 @@
+CREATE TABLE users (id INT NOT NULL, name VARCHAR(20), age INT, score DOUBLE, active BOOLEAN, joined TIMESTAMP);
+-- CREATE TABLE
+
+INSERT INTO users VALUES (1, 'asha', 31, 4.5, TRUE, '2026-01-02 10:00:00'), (2, 'ravi', 24, 3, FALSE, '2025-07-15'), (3, 'mei', NULL, NULL, NULL, NULL);
+-- INSERT 3
+
+INSERT INTO users (name, id) VALUES ('it''s', 4);
+-- INSERT 1
+
+SELECT * FROM users;
+id INT | name VARCHAR | age INT | score DOUBLE | active BOOLEAN | joined TIMESTAMP
+1 | asha | 31 | 4.5 | true | 2026-01-02 10:00:00
+2 | ravi | 24 | 3 | false | 2025-07-15 00:00:00
+3 | mei | NULL | NULL | NULL | NULL
+4 | it's | NULL | NULL | NULL | NULL
+-- SELECT 4
+
+SELECT name, age + 1 AS next_age FROM users WHERE age > 25;
+name VARCHAR | next_age INT
+asha | 32
+-- SELECT 1
+
+SELECT id FROM users WHERE age IS NULL ORDER BY id DESC;
+id INT
+4
+3
+-- SELECT 2
+
+SELECT id, name FROM users WHERE score >= 3 AND active OR name = 'mei' ORDER BY name;
+id INT | name VARCHAR
+1 | asha
+3 | mei
+-- SELECT 2
+
+SELECT id FROM users WHERE joined < '2026-01-01';
+id INT
+2
+-- SELECT 1
+
+SELECT id FROM users WHERE joined = TIMESTAMP '2026-01-02 10:00:00';
+id INT
+1
+-- SELECT 1
+
+SELECT id, age FROM users ORDER BY age, id DESC;
+id INT | age INT
+4 | NULL
+3 | NULL
+2 | 24
+1 | 31
+-- SELECT 4
+
+SELECT id, age FROM users ORDER BY age DESC LIMIT 2;
+id INT | age INT
+1 | 31
+2 | 24
+-- SELECT 2
+
+SELECT id FROM users ORDER BY 1 DESC LIMIT 1;
+id INT
+4
+-- SELECT 1
+
+SELECT id FROM users LIMIT 0;
+id INT
+-- SELECT 0
+
+SELECT u.name n FROM users u WHERE NOT u.active ORDER BY n;
+n VARCHAR
+ravi
+-- SELECT 1
+
+UPDATE users SET age = age + 10, name = 'older' WHERE age < 40;
+-- UPDATE 2
+
+SELECT id, name, age FROM users ORDER BY id;
+id INT | name VARCHAR | age INT
+1 | older | 41
+2 | older | 34
+3 | mei | NULL
+4 | it's | NULL
+-- SELECT 4
+
+UPDATE users SET id = id + 1;
+-- UPDATE 4
+
+SELECT id FROM users ORDER BY id;
+id INT
+2
+3
+4
+5
+-- SELECT 4
+
+DELETE FROM users WHERE id = 3;
+-- DELETE 1
+
+DELETE FROM users WHERE id = 99;
+-- DELETE 0
+
+SELECT id FROM users ORDER BY id;
+id INT
+2
+4
+5
+-- SELECT 3
+
+SELECT 1 + 2 * 3, 'x', NULL, TRUE AND NULL, NULL IS NULL, 7 / 2, 7 / 2.0, -(3 - 5);
+?column? INT | ?column? VARCHAR | ?column? VARCHAR | ?column? BOOLEAN | ?column? BOOLEAN | ?column? INT | ?column? DOUBLE | ?column? INT
+7 | x | NULL | NULL | true | 3 | 3.5 | 2
+-- SELECT 1
+
+DELETE FROM users;
+-- DELETE 3
+
+SELECT * FROM users;
+id INT | name VARCHAR | age INT | score DOUBLE | active BOOLEAN | joined TIMESTAMP
+-- SELECT 0
+
+SELECT name FROM sys_tables ORDER BY table_id;
+name VARCHAR
+sys_tables
+sys_columns
+sys_indexes
+sys_sequences
+users
+-- SELECT 5
+
+SELECT name, type, length, nullable, is_primary_key FROM sys_columns WHERE table_id = 16 ORDER BY ordinal;
+name VARCHAR | type VARCHAR | length INT | nullable BOOLEAN | is_primary_key BOOLEAN
+id | INT | 0 | false | false
+name | VARCHAR | 20 | true | false
+age | INT | 0 | true | false
+score | DOUBLE | 0 | true | false
+active | BOOLEAN | 0 | true | false
+joined | TIMESTAMP | 0 | true | false
+-- SELECT 6
+
+DROP TABLE users;
+-- DROP TABLE
+
+SELECT * FROM users;
+-- ERROR 42P01: table "users" does not exist
+
+SELECT name FROM sys_tables ORDER BY table_id;
+name VARCHAR
+sys_tables
+sys_columns
+sys_indexes
+sys_sequences
+-- SELECT 4
+

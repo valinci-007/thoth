@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 
 	"thoth/internal/config"
-	"thoth/internal/storage"
+	"thoth/internal/server"
 )
 
 func usage() {
@@ -57,7 +57,7 @@ func dataFlag(args []string) (string, []string) {
 
 func cmdInit(args []string) error {
 	dir, _ := dataFlag(args)
-	if err := storage.InitDataDir(dir); err != nil {
+	if err := server.InitDatabase(dir); err != nil {
 		return err
 	}
 	cfg := config.Default()

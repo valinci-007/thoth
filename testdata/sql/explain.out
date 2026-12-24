@@ -1,0 +1,44 @@
+CREATE TABLE t (a INT, b VARCHAR(10));
+-- CREATE TABLE
+
+EXPLAIN SELECT * FROM t;
+plan VARCHAR
+Project (a, b)
+  SeqScan on t
+-- EXPLAIN
+
+EXPLAIN SELECT a + 1 FROM t WHERE a > 1 + 1 AND b = 'x' ORDER BY b DESC, a LIMIT 5;
+plan VARCHAR
+Project ((a + 1))
+  Limit (5)
+    Sort (b DESC, a)
+      Filter (a > 2 AND b = 'x')
+        SeqScan on t
+-- EXPLAIN
+
+EXPLAIN INSERT INTO t VALUES (1, 'a'), (2, 'b');
+plan VARCHAR
+Insert into t
+  Values (2 rows)
+-- EXPLAIN
+
+EXPLAIN UPDATE t SET a = a * 2 WHERE b IS NOT NULL;
+plan VARCHAR
+Update t (a = (a * 2))
+  Filter (b IS NOT NULL)
+    SeqScan on t
+-- EXPLAIN
+
+EXPLAIN DELETE FROM t WHERE a = 1 OR a = 2;
+plan VARCHAR
+Delete from t
+  Filter ((a = 1 OR a = 2))
+    SeqScan on t
+-- EXPLAIN
+
+EXPLAIN SELECT 1;
+plan VARCHAR
+Project (1)
+  Values (1 row)
+-- EXPLAIN
+

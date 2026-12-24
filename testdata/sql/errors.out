@@ -1,0 +1,122 @@
+CREATE TABLE t (a INT NOT NULL, b VARCHAR(3), "Mixed" DOUBLE);
+-- CREATE TABLE
+
+CREATE TABLE T (a INT);
+-- ERROR 42P07: table "t" already exists
+
+CREATE TABLE u (a INT, a INT);
+-- ERROR 42701: column "a" appears twice
+
+SELEC 1;
+-- ERROR 42601: expected a statement but found "SELEC" at line 1, column 1
+
+SELECT a FROM t WHERE;
+-- ERROR 42601: expected an expression but found end of input at line 1, column 22
+
+SELECT * FROM missing;
+-- ERROR 42P01: table "missing" does not exist
+
+SELECT c FROM t;
+-- ERROR 42703: column "c" does not exist
+
+SELECT t.c FROM t;
+-- ERROR 42703: column "c" does not exist in "t"
+
+SELECT x.a FROM t;
+-- ERROR 42P01: table "x" is not in the FROM clause
+
+SELECT mixed FROM t;
+-- ERROR 42703: column "mixed" does not exist
+
+SELECT "Mixed" FROM t;
+Mixed DOUBLE
+-- SELECT 0
+
+INSERT INTO t VALUES (1, 'abcd', 1);
+-- ERROR 22001: value too long for column "b" VARCHAR(3): 4 bytes
+
+INSERT INTO t VALUES (NULL, 'abc', 1);
+-- ERROR 23502: column "a" cannot be NULL
+
+INSERT INTO t (b) VALUES ('x');
+-- ERROR 23502: column "a" cannot be NULL
+
+INSERT INTO t VALUES (1, 'abc');
+-- ERROR 42601: INSERT has 2 values for 3 columns
+
+INSERT INTO t VALUES ('1', 'abc', 1);
+-- ERROR 42804: column "a" is INT but the value is VARCHAR
+
+INSERT INTO t VALUES (1.5, 'abc', 1);
+-- ERROR 42804: column "a" is INT but the value is DOUBLE
+
+INSERT INTO t (a, a) VALUES (1, 2);
+-- ERROR 42701: column "a" appears twice
+
+INSERT INTO t (z) VALUES (1);
+-- ERROR 42703: column "z" does not exist in "t"
+
+INSERT INTO t VALUES (1, 'abc', 1);
+-- INSERT 1
+
+SELECT a / 0 FROM t;
+-- ERROR 22012: division by zero
+
+SELECT 1 / 0;
+-- ERROR 22012: division by zero
+
+SELECT 9223372036854775807 + 1;
+-- ERROR 22003: INT result is out of range
+
+SELECT -9223372036854775808;
+?column? INT
+-9223372036854775808
+-- SELECT 1
+
+SELECT a FROM t WHERE a;
+-- ERROR 42804: WHERE needs a BOOLEAN, not INT
+
+SELECT a FROM t WHERE b = 1;
+-- ERROR 42804: cannot combine VARCHAR and INT
+
+SELECT a + b FROM t;
+-- ERROR 42804: cannot combine INT and VARCHAR
+
+SELECT -b FROM t;
+-- ERROR 42804: cannot negate VARCHAR
+
+SELECT nope(a) FROM t;
+-- ERROR 42883: function nope does not exist
+
+SELECT a FROM t ORDER BY 2;
+-- ERROR 42601: ORDER BY position is not in the select list
+
+UPDATE t SET a = NULL;
+-- ERROR 23502: column "a" cannot be NULL
+
+UPDATE t SET a = 1, a = 2;
+-- ERROR 42701: column "a" is set twice
+
+UPDATE t SET b = 'long';
+-- ERROR 22001: value too long for column "b" VARCHAR(3): 4 bytes
+
+SELECT TIMESTAMP 'soon';
+-- ERROR 22007: invalid timestamp "soon" (expected YYYY-MM-DD HH:MM:SS)
+
+INSERT INTO sys_tables VALUES (1, 'x', 1, 1);
+-- ERROR 42501: "sys_tables" is a system table
+
+DROP TABLE sys_tables;
+-- ERROR 42501: "sys_tables" is a system table
+
+DROP TABLE missing;
+-- ERROR 42P01: table "missing" does not exist
+
+CREATE INDEX i ON t (a, b);
+-- ERROR 0A000: an index covers a single column
+
+SELECT * FROM t;
+a INT | b VARCHAR | Mixed DOUBLE
+1 | abc | 1
+-- SELECT 1
+
