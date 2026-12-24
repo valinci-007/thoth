@@ -34,7 +34,8 @@ type Heap struct {
 	loaded atomic.Bool
 	fsm    *freeSpaceMap
 
-	// Row counters for the vacuum trigger, estimated since startup.
+	// Stored and dead versions, for the vacuum trigger. Rows is counted when
+	// the free-space map is built; Dead starts at 0 with the server.
 	Rows, Dead atomic.Int64
 }
 
@@ -162,6 +163,7 @@ func (h *Heap) Insert(t *txn.Txn, tuple []byte) (storage.RecordID, error) {
 		h.pool.Unpin(pg, err == nil)
 		if err == nil {
 			h.Rows.Add(1)
+			h.delta(t).inserted++
 		}
 		return rid, err
 	}
@@ -170,22 +172,57 @@ func (h *Heap) Insert(t *txn.Txn, tuple []byte) (storage.RecordID, error) {
 // ErrGone is returned when a record id no longer holds the expected tuple.
 var ErrGone = errs.New(errs.Internal, "row version no longer exists")
 
-// MarkDeleted sets xmax on a tuple version.
+// delta counts what one transaction did to a heap, for the row estimates.
+type delta struct{ inserted, deleted int64 }
+
+type deltaKey struct{ h *Heap }
+
+func (h *Heap) delta(t *txn.Txn) *delta {
+	if d, ok := t.Local(deltaKey{h}).(*delta); ok {
+		return d
+	}
+	d := &delta{}
+	t.SetLocal(deltaKey{h}, d)
+	t.OnCommit(func() { h.Dead.Add(d.deleted) })
+	t.OnAbort(func() { h.Dead.Add(d.inserted) })
+	return d
+}
+
+// MarkDeleted sets xmax on a tuple version that t can see. If another
+// transaction got there first, it waits for that one to end: if it committed,
+// the first updater wins and this call fails with 40001.
 func (h *Heap) MarkDeleted(t *txn.Txn, rid storage.RecordID) error {
-	pg, err := h.pool.Fetch(rid.Page, buffer.ModeWrite)
-	if err != nil {
-		return err
+	for {
+		pg, err := h.pool.Fetch(rid.Page, buffer.ModeWrite)
+		if err != nil {
+			return err
+		}
+		tup := storage.Item(pg.Data, int(rid.Slot))
+		if tup == nil {
+			h.pool.Unpin(pg, false)
+			return ErrGone
+		}
+		t.Manager().SetHints(tup)
+		xmax := storage.TupleXmax(tup)
+		if xmax == 0 || storage.TupleInfomask(tup)&storage.HintXmaxAborted != 0 {
+			err := h.pool.Change(pg, wal.Record{Type: wal.HeapSetXmax, Txid: t.ID, Slot: rid.Slot, Xmax: t.ID})
+			h.pool.Unpin(pg, false)
+			if err == nil {
+				h.delta(t).deleted++
+			}
+			return err
+		}
+		h.pool.Unpin(pg, false) // never wait with a latch held
+		if xmax == t.ID {
+			return ErrGone
+		}
+		if t.Manager().Status(xmax) == txn.Committed {
+			return errs.New(errs.SerializationFailure, "could not serialize access due to concurrent update")
+		}
+		if err := t.WaitFor(xmax); err != nil {
+			return err
+		}
 	}
-	defer h.pool.Unpin(pg, false)
-	tup := storage.Item(pg.Data, int(rid.Slot))
-	if tup == nil || storage.TupleXmax(tup) != 0 {
-		return ErrGone
-	}
-	if err := h.pool.Change(pg, wal.Record{Type: wal.HeapSetXmax, Txid: t.ID, Slot: rid.Slot, Xmax: t.ID}); err != nil {
-		return err
-	}
-	h.Dead.Add(1)
-	return nil
 }
 
 // Get returns a copy of the tuple if it is visible to t, else nil.
@@ -196,7 +233,7 @@ func (h *Heap) Get(t *txn.Txn, rid storage.RecordID) ([]byte, error) {
 	}
 	defer h.pool.Unpin(pg, false)
 	tup := storage.Item(pg.Data, int(rid.Slot))
-	if tup == nil || !txn.Visible(t, tup) {
+	if tup == nil || !t.Visible(tup) {
 		return nil, nil
 	}
 	return append([]byte(nil), tup...), nil
@@ -222,9 +259,12 @@ func (h *Heap) FreeSlots(txid uint64, page uint32, slots []uint16) error {
 	return nil
 }
 
-// Scan returns the visible tuples in page order.
-func (h *Heap) Scan(t *txn.Txn) TupleIterator {
-	return &heapScan{h: h, t: t, next: 1, end: h.Pages()}
+// Scan returns the tuples visible to t in page order.
+func (h *Heap) Scan(t *txn.Txn) TupleIterator { return h.ScanAt(t, t.Snapshot()) }
+
+// ScanAt is Scan with an explicit snapshot.
+func (h *Heap) ScanAt(t *txn.Txn, snap *txn.Snapshot) TupleIterator {
+	return &heapScan{h: h, t: t, snap: snap, next: 1, end: h.Pages()}
 }
 
 // heapScan copies one page of visible tuples at a time, so no latch is held
@@ -233,6 +273,7 @@ func (h *Heap) Scan(t *txn.Txn) TupleIterator {
 type heapScan struct {
 	h         *Heap
 	t         *txn.Txn
+	snap      *txn.Snapshot
 	next, end uint32
 	buf       []byte
 	items     []scanItem
@@ -250,6 +291,9 @@ func (s *heapScan) Next() (storage.RecordID, []byte, bool, error) {
 		if s.next >= s.end {
 			return storage.RecordID{}, nil, false, nil
 		}
+		if err := s.t.Err(); err != nil {
+			return storage.RecordID{}, nil, false, err
+		}
 		pg, err := s.h.pool.Fetch(s.h.pageID(s.next), buffer.ModeRead)
 		if err != nil {
 			return storage.RecordID{}, nil, false, err
@@ -257,9 +301,15 @@ func (s *heapScan) Next() (storage.RecordID, []byte, bool, error) {
 		s.next++
 		s.page, s.pos = pg.ID, 0
 		s.buf, s.items = s.buf[:0], s.items[:0]
+		wantHints := false
 		for i, n := 0, int(storage.SlotCount(pg.Data)); i < n; i++ {
 			tup := storage.Item(pg.Data, i)
-			if tup == nil || !txn.Visible(s.t, tup) {
+			if tup == nil {
+				continue
+			}
+			visible, hint := s.t.VisibleIn(s.snap, tup)
+			wantHints = wantHints || hint
+			if !visible {
 				continue
 			}
 			start := len(s.buf)
@@ -267,10 +317,32 @@ func (s *heapScan) Next() (storage.RecordID, []byte, bool, error) {
 			s.items = append(s.items, scanItem{uint16(i), start, len(s.buf)})
 		}
 		s.h.pool.Unpin(pg, false)
+		if wantHints {
+			if err := s.h.setHints(s.t.Manager(), s.page); err != nil {
+				return storage.RecordID{}, nil, false, err
+			}
+		}
 	}
 	it := s.items[s.pos]
 	s.pos++
 	return storage.RecordID{Page: s.page, Slot: it.slot}, s.buf[it.start:it.end], true, nil
+}
+
+// setHints stores final transaction statuses on a page, so later scans skip
+// the lookups. The page is not marked dirty: hints are not logged, and a
+// write caused by hints alone could tear with no full page image to repair it.
+func (h *Heap) setHints(m *txn.Manager, id storage.PageID) error {
+	pg, err := h.pool.Fetch(id, buffer.ModeWrite)
+	if err != nil {
+		return err
+	}
+	for i, n := 0, int(storage.SlotCount(pg.Data)); i < n; i++ {
+		if tup := storage.Item(pg.Data, i); tup != nil {
+			m.SetHints(tup)
+		}
+	}
+	h.pool.Unpin(pg, false)
+	return nil
 }
 
 var _ HeapFile = (*Heap)(nil)

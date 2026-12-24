@@ -25,6 +25,12 @@ func newPool(t testing.TB, frames int) *buffer.Pool {
 	return buffer.New(d, frames)
 }
 
+func begin(t testing.TB) *txn.Txn {
+	m := txn.NewManager(2, txn.NewStatusTable())
+	t.Cleanup(m.Close)
+	return m.Begin()
+}
+
 var mixedCols = []Column{
 	{Name: "id", Type: TypeInt},
 	{Name: "d", Type: TypeDouble, Nullable: true},
@@ -49,7 +55,7 @@ func TestMillionRowsRoundTrip(t *testing.T) {
 		n = 50_000
 	}
 	pool := newPool(t, 2048) // 16 MB, so most pages are evicted and read back
-	tx := &txn.Txn{ID: 2}
+	tx := begin(t)
 	h, err := CreateHeap(pool, tx, 1, 1)
 	if err != nil {
 		t.Fatal(err)
@@ -96,7 +102,7 @@ func TestMillionRowsRoundTrip(t *testing.T) {
 // Second half of the M3 check: deleted slots are reused.
 func TestDeletedSlotsReused(t *testing.T) {
 	pool := newPool(t, 256)
-	tx := &txn.Txn{ID: 2}
+	tx := begin(t)
 	h, _ := CreateHeap(pool, tx, 1, 1)
 	insert := func(from, to int64) {
 		for i := from; i < to; i++ {
@@ -163,8 +169,8 @@ func TestRowTooLarge(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h, _ := CreateHeap(newPool(t, 8), &txn.Txn{ID: 2}, 1, 1)
-	if _, err := h.Insert(&txn.Txn{ID: 2}, tup); err != nil {
+	h, _ := CreateHeap(newPool(t, 8), begin(t), 1, 1)
+	if _, err := h.Insert(begin(t), tup); err != nil {
 		t.Fatalf("largest row rejected: %v", err)
 	}
 }

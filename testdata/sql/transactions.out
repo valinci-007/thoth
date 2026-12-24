@@ -1,0 +1,145 @@
+CREATE TABLE t (a INT, b VARCHAR(10));
+-- CREATE TABLE
+
+INSERT INTO t VALUES (1, 'one');
+-- INSERT 1
+
+COMMIT;
+-- ERROR 25P01: there is no transaction to end
+
+ROLLBACK;
+-- ERROR 25P01: there is no transaction to end
+
+BEGIN;
+-- BEGIN
+
+INSERT INTO t VALUES (2, 'two');
+-- INSERT 1
+
+UPDATE t SET b = 'uno' WHERE a = 1;
+-- UPDATE 1
+
+SELECT * FROM t ORDER BY a;
+a INT | b VARCHAR
+1 | uno
+2 | two
+-- SELECT 2
+
+ROLLBACK;
+-- ROLLBACK
+
+SELECT * FROM t ORDER BY a;
+a INT | b VARCHAR
+1 | one
+-- SELECT 1
+
+BEGIN;
+-- BEGIN
+
+DELETE FROM t WHERE a = 1;
+-- DELETE 1
+
+INSERT INTO t VALUES (3, 'three');
+-- INSERT 1
+
+COMMIT;
+-- COMMIT
+
+SELECT * FROM t ORDER BY a;
+a INT | b VARCHAR
+3 | three
+-- SELECT 1
+
+BEGIN;
+-- BEGIN
+
+UPDATE t SET a = 4;
+-- UPDATE 1
+
+UPDATE t SET a = a + 1;
+-- UPDATE 1
+
+SELECT a FROM t;
+a INT
+5
+-- SELECT 1
+
+SELECT a / 0 FROM t;
+-- ERROR 22012: division by zero
+
+SELECT a FROM t;
+-- ERROR 25P02: the transaction has failed; end it with ROLLBACK
+
+BEGIN;
+-- ERROR 25P02: the transaction has failed; end it with ROLLBACK
+
+COMMIT;
+-- ROLLBACK
+
+SELECT a FROM t;
+a INT
+3
+-- SELECT 1
+
+BEGIN;
+-- BEGIN
+
+BEGIN;
+-- ERROR 25001: already inside a transaction
+
+ROLLBACK;
+-- ROLLBACK
+
+BEGIN;
+-- BEGIN
+
+CREATE TABLE u (x INT);
+-- CREATE TABLE
+
+INSERT INTO u VALUES (1);
+-- INSERT 1
+
+SELECT * FROM u;
+x INT
+1
+-- SELECT 1
+
+ROLLBACK;
+-- ROLLBACK
+
+SELECT * FROM u;
+-- ERROR 42P01: table "u" does not exist
+
+BEGIN;
+-- BEGIN
+
+DROP TABLE t;
+-- DROP TABLE
+
+SELECT * FROM t;
+-- ERROR 42P01: table "t" does not exist
+
+ROLLBACK;
+-- ROLLBACK
+
+SELECT * FROM t;
+a INT | b VARCHAR
+3 | three
+-- SELECT 1
+
+BEGIN;
+-- BEGIN
+
+DROP TABLE t;
+-- DROP TABLE
+
+CREATE TABLE t (z BOOLEAN);
+-- CREATE TABLE
+
+COMMIT;
+-- COMMIT
+
+SELECT * FROM t;
+z BOOLEAN
+-- SELECT 0
+

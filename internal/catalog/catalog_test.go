@@ -20,7 +20,7 @@ func TestCatalogSurvivesReopen(t *testing.T) {
 	if err := Bootstrap(pool); err != nil {
 		t.Fatal(err)
 	}
-	m := txn.NewManager(2)
+	m := txn.NewManager(2, txn.NewStatusTable())
 	tx := m.Begin()
 	c, err := Open(pool, tx)
 	if err != nil {

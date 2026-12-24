@@ -40,3 +40,12 @@ Nothing here changes an on-disk format, a WAL record or a wire message from the 
 - `thoth start` runs in the foreground. The PID file `data/thoth.pid` is also a lock, so two servers cannot open the same directory. The lock works on macOS and Linux.
 - At shutdown, idle sessions close at once. Sessions that are running a statement or are inside a transaction get up to 30 s.
 - `thoth shell` also takes `-c "SQL"` and piped input, and exits with status 1 if a statement failed.
+
+## M6 Transactions
+
+- Snapshot isolation only, as planned. Write skew between two transactions that read the same rows and write different ones is therefore possible; SERIALIZABLE is left for later.
+- The snapshot is taken at the first statement, after that statement has its table locks.
+- DDL is serialized by one extra lock (id 0) held until commit, and the catalog reads its own tables with the newest committed snapshot.
+- An error inside BEGIN ... COMMIT ends the transaction at once, so its locks go early; the session stays in the failed state until ROLLBACK or COMMIT.
+- BEGIN inside a transaction is an error (25001), and COMMIT or ROLLBACK outside one too (25P01).
+- Hint bits never mark a page dirty. A page written only because of hints could tear on power loss with no full page image in the log to repair it.

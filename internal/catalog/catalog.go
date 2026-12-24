@@ -101,6 +101,8 @@ type view struct{ tables map[string]*TableInfo }
 
 // Catalog is the in-memory cache over the system tables. DDL writes the
 // system tables first; other transactions see the change once it commits.
+// Callers of the methods that change it hold txn.DDLLock, so at most one
+// transaction has uncommitted DDL.
 type Catalog struct {
 	pool *buffer.Pool
 
@@ -442,7 +444,7 @@ func (c *Catalog) sysInsert(t *txn.Txn, table uint32, vals ...access.Value) erro
 
 func (c *Catalog) sysScan(t *txn.Txn, table uint32, f func(rid storage.RecordID, row []access.Value) error) error {
 	ti := c.sys[table]
-	it := ti.Heap.Scan(t)
+	it := ti.Heap.ScanAt(t, t.Latest())
 	row := make([]access.Value, len(ti.Cols))
 	for {
 		rid, tup, ok, err := it.Next()
