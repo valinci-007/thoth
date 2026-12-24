@@ -85,6 +85,27 @@ func (s *StatusTable) Set(id uint64, st Status) {
 	}
 }
 
+// Settle ends recovery: every transaction below next that has no outcome is
+// aborted, and ids from next on become unused again. The latter matters
+// because data/xact can be newer than the checkpoint recovery started from.
+// It may hold the outcome of read-only transactions that never reached the
+// log, and their ids are about to be handed out a second time.
+func (s *StatusTable) Settle(next uint64) (aborted int) {
+	for id := uint64(BootstrapID); id < next; id++ {
+		if s.Get(id) == InProgress {
+			s.Set(id, Aborted)
+			aborted++
+		}
+	}
+	end := uint64(len(*s.chunks.Load())) * perChunk
+	for id := next; id < end; id++ {
+		if s.Get(id) != InProgress {
+			s.Set(id, InProgress)
+		}
+	}
+	return aborted
+}
+
 // File layout of data/xact: magic (8), number of chunks (8), chunks, CRC32.
 const xactMagic = 0x54484F5458414354 // "THOTXACT"
 

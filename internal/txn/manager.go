@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"thoth/internal/errs"
+	"thoth/internal/wal"
 )
 
 // BootstrapID is the transaction that creates the catalog at init. It always
@@ -23,6 +24,7 @@ type Txn struct {
 
 	onCommit, onAbort []func()
 	locals            map[any]any
+	logged            bool // its BEGIN record is written
 
 	done     chan struct{} // closed when the transaction has ended
 	cancelMu sync.Mutex
@@ -45,6 +47,11 @@ type TxnManager interface {
 // Manager hands out transaction ids and tracks who is active.
 type Manager struct {
 	status *StatusTable
+	log    Log // nil without a WAL
+
+	// commitGate is held shared from writing a COMMIT record until the
+	// transaction is marked committed. Freeze takes it exclusively.
+	commitGate sync.RWMutex
 
 	mu     sync.Mutex
 	next   uint64
@@ -58,6 +65,15 @@ type Manager struct {
 
 	Commits, Aborts atomic.Uint64
 }
+
+// Log is the part of the write-ahead log that commits need.
+type Log interface {
+	wal.WAL
+	FlushCommit(lsn wal.LSN, active int) error
+}
+
+// SetLog attaches the write-ahead log. Call before the manager is shared.
+func (m *Manager) SetLog(l Log) { m.log = l }
 
 // deadlockInterval is how often the detector looks for cycles.
 const deadlockInterval = time.Second
@@ -97,35 +113,84 @@ func (m *Manager) Begin() *Txn {
 	return t
 }
 
-// Commit makes t's changes visible to snapshots taken from now on.
+// LogBegin writes t's BEGIN record. The access methods call it before t's
+// first change; a transaction that only reads never touches the log.
+func (t *Txn) LogBegin() error {
+	if t.logged || t.mgr == nil || t.mgr.log == nil {
+		return nil
+	}
+	_, err := t.mgr.log.Append(wal.Record{Type: wal.Begin, Txid: t.ID})
+	t.logged = err == nil
+	return err
+}
+
+// Commit makes t's changes durable, then visible to snapshots taken from now
+// on. If the log cannot be written, t is aborted and the error returned.
 func (m *Manager) Commit(t *Txn) error {
-	m.finish(t, Committed)
+	if t.logged {
+		m.commitGate.RLock()
+		lsn, err := m.log.Append(wal.Record{Type: wal.Commit, Txid: t.ID})
+		if err == nil {
+			err = m.log.FlushCommit(lsn, m.activeCount())
+		}
+		if err != nil {
+			m.commitGate.RUnlock()
+			m.Abort(t)
+			return err
+		}
+		m.mark(t, Committed)
+		m.commitGate.RUnlock()
+	} else {
+		m.mark(t, Committed)
+	}
 	m.Commits.Add(1)
+	m.cleanup(t, t.onCommit)
 	return nil
 }
 
 // Abort ends t. Nothing is undone: its versions are invisible because it is
 // marked aborted, and vacuum removes them later.
 func (m *Manager) Abort(t *Txn) error {
-	m.finish(t, Aborted)
+	var err error
+	if t.logged {
+		_, err = m.log.Append(wal.Record{Type: wal.Abort, Txid: t.ID})
+	}
+	m.mark(t, Aborted)
 	m.Aborts.Add(1)
-	return nil
+	m.cleanup(t, t.onAbort)
+	return err
 }
 
-func (m *Manager) finish(t *Txn, st Status) {
+func (m *Manager) activeCount() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.active)
+}
+
+func (m *Manager) mark(t *Txn, st Status) {
 	m.mu.Lock()
 	m.status.Set(t.ID, st)
 	delete(m.active, t.ID)
 	m.mu.Unlock()
-	hooks := t.onCommit
-	if st == Aborted {
-		hooks = t.onAbort
-	}
+}
+
+func (m *Manager) cleanup(t *Txn, hooks []func()) {
 	for _, f := range hooks { // e.g. the catalog cache, before the table locks go
 		f()
 	}
 	m.releaseLocks(t)
 	close(t.done)
+}
+
+// Freeze runs start while no commit is half done and returns the next
+// transaction id and the active transactions of that moment.
+func (m *Manager) Freeze(start func()) (uint64, []uint64) {
+	m.commitGate.Lock()
+	defer m.commitGate.Unlock()
+	start()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.next, m.take().Active
 }
 
 // OnCommit registers work to run once t has committed, before its locks are

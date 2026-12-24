@@ -48,6 +48,9 @@ func CreateHeap(pool *buffer.Pool, t *txn.Txn, fileID, tableID uint32) (*Heap, e
 }
 
 func createFile(pool *buffer.Pool, t *txn.Txn, fileID uint32, typ uint8, owner, root uint32) error {
+	if err := t.LogBegin(); err != nil {
+		return err
+	}
 	if err := pool.CreateFile(t.ID, fileID); err != nil {
 		return err
 	}
@@ -130,6 +133,9 @@ func (h *Heap) Insert(t *txn.Txn, tuple []byte) (storage.RecordID, error) {
 	if err := h.load(); err != nil {
 		return rid, err
 	}
+	if err := t.LogBegin(); err != nil {
+		return rid, err
+	}
 	storage.SetTupleXmin(tuple, t.ID)
 	storage.SetTupleXmax(tuple, 0)
 	storage.SetTupleInfomask(tuple, 0)
@@ -192,6 +198,9 @@ func (h *Heap) delta(t *txn.Txn) *delta {
 // transaction got there first, it waits for that one to end: if it committed,
 // the first updater wins and this call fails with 40001.
 func (h *Heap) MarkDeleted(t *txn.Txn, rid storage.RecordID) error {
+	if err := t.LogBegin(); err != nil {
+		return err
+	}
 	for {
 		pg, err := h.pool.Fetch(rid.Page, buffer.ModeWrite)
 		if err != nil {

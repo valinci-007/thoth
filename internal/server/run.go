@@ -61,7 +61,7 @@ func acquirePID(dir string) (*os.File, error) {
 
 // Run is thoth start: it opens the data directory, serves until SIGTERM or
 // SIGINT and shuts down cleanly. ready is called with the bound address.
-func Run(dir string, cfg config.Config, ready func(addr string)) error {
+func Run(dir string, cfg config.Config, ready func(addr string), opts ...Option) error {
 	if _, err := os.Stat(storage.ControlPath(dir)); errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("%s is not a Thoth data directory; create one with: thoth init --data %s", dir, dir)
 	}
@@ -82,7 +82,7 @@ func Run(dir string, cfg config.Config, ready func(addr string)) error {
 	signal.Notify(sig, syscall.SIGTERM, os.Interrupt)
 
 	log.Info("starting", "version", Version, "data", dir, "pid", os.Getpid())
-	e, err := OpenEngine(dir, cfg, WithLogger(log))
+	e, err := OpenEngine(dir, cfg, append(opts, WithLogger(log))...)
 	if err != nil {
 		log.Error("startup failed", "err", err)
 		return err

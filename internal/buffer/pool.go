@@ -3,6 +3,7 @@
 package buffer
 
 import (
+	"errors"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -418,6 +419,38 @@ func (p *Pool) ForgetFile(fileID uint32) error {
 		}
 		time.Sleep(time.Millisecond)
 	}
+}
+
+// Redo applies a logged page change during recovery, unless the page already
+// contains it. A torn page is acceptable when the record replaces it whole.
+func (p *Pool) Redo(r *wal.Record) error {
+	if !p.disk.FileExists(r.Page.File) {
+		// The file was dropped later in the log; its FILE_DROP follows.
+		if err := p.disk.CreateFile(r.Page.File); err != nil {
+			return err
+		}
+	}
+	if err := p.disk.EnsurePages(r.Page.File, r.Page.Page+1); err != nil {
+		return err
+	}
+	pg, err := p.fetch(r.Page, ModeWrite, true)
+	if errors.Is(err, storage.ErrCorrupt) {
+		switch r.Type {
+		case wal.FullPageImage, wal.HeapCompact, wal.PageInit:
+			pg, err = p.fetch(r.Page, ModeWrite, false)
+		}
+	}
+	if err != nil {
+		return err
+	}
+	if storage.PageLSN(pg.Data) >= r.LSN {
+		p.Unpin(pg, false)
+		return nil
+	}
+	err = wal.Apply(r, pg.Data)
+	storage.SetPageLSN(pg.Data, r.LSN)
+	p.Unpin(pg, true)
+	return err
 }
 
 // DirtyPages counts dirty frames.

@@ -22,6 +22,9 @@ type FaultInjector interface {
 	// PageWrite may return a replacement buffer (for example a torn copy) and
 	// whether the write should happen at all.
 	PageWrite(id PageID, buf []byte) (out []byte, write bool)
+	// FileSync is called before a file is forced to disk; an error means the
+	// force did not happen.
+	FileSync(id uint32) error
 }
 
 type diskFile struct {
@@ -257,13 +260,18 @@ func (d *DiskManager) Sync(id uint32) error {
 	if err != nil {
 		return err
 	}
+	if d.Faults != nil {
+		if err := d.Faults.FileSync(id); err != nil {
+			return err
+		}
+	}
 	return df.f.Sync()
 }
 
 // SyncAll forces every data file to disk.
 func (d *DiskManager) SyncAll() error {
 	for _, id := range d.FileIDs() {
-		if err := d.Sync(id); err != nil && !errors.Is(err, os.ErrClosed) {
+		if err := d.Sync(id); err != nil && d.FileExists(id) { // it may have been dropped meanwhile
 			return err
 		}
 	}

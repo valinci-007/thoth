@@ -207,3 +207,5 @@ func (tear) PageWrite(_ storage.PageID, b []byte) ([]byte, bool) {
 	clear(c[storage.PageSize/2:])
 	return c, true
 }
+
+func (tear) FileSync(uint32) error { return nil }

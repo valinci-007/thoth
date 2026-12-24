@@ -322,6 +322,22 @@ func (c *Catalog) publish(t *txn.Txn, name string, ti *TableInfo) {
 	v.tables[name] = ti
 }
 
+// Files returns every file the committed catalog refers to.
+func (c *Catalog) Files() map[uint32]bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	out := map[uint32]bool{}
+	for _, ti := range c.tables {
+		if ti.Heap != nil {
+			out[ti.Heap.FileID] = true
+		}
+		for _, ix := range ti.Indexes {
+			out[ix.FileID] = true
+		}
+	}
+	return out
+}
+
 func checkName(kind, name string) error {
 	if len(name) > MaxName {
 		return errs.New(errs.ProgramLimit, "%s name is longer than %d bytes", kind, MaxName)

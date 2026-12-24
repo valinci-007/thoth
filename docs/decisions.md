@@ -49,3 +49,16 @@ Nothing here changes an on-disk format, a WAL record or a wire message from the 
 - An error inside BEGIN ... COMMIT ends the transaction at once, so its locks go early; the session stays in the failed state until ROLLBACK or COMMIT.
 - BEGIN inside a transaction is an error (25001), and COMMIT or ROLLBACK outside one too (25P01).
 - Hint bits never mark a page dirty. A page written only because of hints could tear on power loss with no full page image in the log to repair it.
+
+## M7 Log and recovery
+
+- The log starts at LSN 1. A record never crosses a 16 MB segment, so segments can be slightly shorter than that.
+- The high bit of the record type byte means "the next record belongs to the same atomic group". Recovery applies a group only when all of it reached the disk. A full page image and the change that follows it form a group, and so do the pages of a B+tree split. Record layouts are otherwise as in the plan.
+- A transaction writes its BEGIN record at its first change. Read-only transactions never touch the log.
+- Group commit: whoever flushes writes for everyone who is waiting. The extra 1 ms (or 64 commits) wait applies only when at least five transactions are active; with fewer, waiting would only add delay.
+- Before redo, recovery cuts the unusable tail off the log and forces the rest to disk. Otherwise a second crash could lose log records whose pages had already been written.
+- After redo, transaction ids from the next free one on are cleared in the status table. `data/xact` can be newer than the checkpoint that recovery starts from, and those ids are handed out again. (The power-loss test found this.)
+- A checkpoint waits for commits that are between their COMMIT record and their status change.
+- Once a log write or fsync fails, every later commit and page write fails too, until a restart.
+- At startup, data files that no committed catalog row mentions are deleted.
+- Two crash tests: `TestKillDashNine` kills a real server process, and `TestPowerLoss` also loses, keeps or tears every write that was not forced to disk. `THOTH_CRASHES=1000 go test ./internal/server -run 'KillDashNine|PowerLoss' -v` runs the full check.

@@ -15,6 +15,8 @@ import (
 
 var update = flag.Bool("update", false, "rewrite the golden files")
 
+type configT = config.Config
+
 func testConfig() config.Config {
 	c := config.Default()
 	c.BufferPoolMB = 4

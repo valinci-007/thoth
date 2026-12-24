@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"thoth/internal/access"
 	"thoth/internal/binder"
@@ -19,6 +20,7 @@ import (
 	"thoth/internal/sql"
 	"thoth/internal/storage"
 	"thoth/internal/txn"
+	"thoth/internal/wal"
 	"thoth/internal/wire"
 )
 
@@ -46,18 +48,37 @@ type Executor interface {
 // Engine runs SQL against one data directory.
 type Engine struct {
 	cfg  config.Config
+	dir  string
+	log  *slog.Logger
 	disk *storage.DiskManager
 	pool *buffer.Pool
+	wal  *wal.Writer
+	ckpt *wal.Checkpointer
 	mgr  *txn.Manager
 	cat  *catalog.Catalog
-	log  *slog.Logger
 
-	dir string
+	faults    Faults        // tests only
+	ckptEvery time.Duration // checkpoint interval
+
+	stop     chan struct{} // ends the background goroutines
+	stopOnce sync.Once
+	bg       sync.WaitGroup
 
 	nextSession atomic.Uint64
 	sessMu      sync.Mutex
 	sessions    map[*Session]bool
 }
+
+// Faults lets tests simulate power loss in the data files and the log.
+type Faults interface {
+	storage.FaultInjector
+	wal.FaultInjector
+}
+
+func withFaults(f Faults) Option { return func(e *Engine) { e.faults = f } }
+
+// withCheckpointEvery overrides checkpoint_interval_s with a finer interval.
+func withCheckpointEvery(d time.Duration) Option { return func(e *Engine) { e.ckptEvery = d } }
 
 // Option adjusts how an engine is opened.
 type Option func(*Engine)
@@ -85,52 +106,154 @@ func InitDatabase(dir string) error {
 	return disk.SyncAll()
 }
 
-// OpenEngine opens a data directory.
+// OpenEngine opens a data directory, recovering from a crash if needed.
 func OpenEngine(dir string, cfg config.Config, opts ...Option) (*Engine, error) {
-	ctl, err := storage.ReadControl(dir)
-	if err != nil {
-		return nil, err
-	}
-	disk, err := storage.OpenDiskManager(dir)
-	if err != nil {
-		return nil, err
-	}
-	e := &Engine{cfg: cfg, dir: dir, disk: disk, log: slog.New(slog.DiscardHandler), sessions: map[*Session]bool{}}
+	e := &Engine{cfg: cfg, dir: dir, log: slog.New(slog.DiscardHandler), sessions: map[*Session]bool{}, stop: make(chan struct{}),
+		ckptEvery: time.Duration(cfg.CheckpointSeconds) * time.Second}
 	for _, o := range opts {
 		o(e)
 	}
-	e.pool = buffer.New(disk, cfg.BufferPoolMB<<20/storage.PageSize)
-	status, err := txn.LoadStatusTable(dir)
-	if err != nil {
-		disk.Close()
+	if err := e.open(); err != nil {
+		e.release()
 		return nil, err
 	}
-	e.mgr = txn.NewManager(ctl.NextTxid, status)
-	t := e.mgr.Begin()
-	if e.cat, err = catalog.Open(e.pool, t); err != nil {
-		e.mgr.Close()
-		disk.Close()
-		return nil, err
-	}
-	return e, e.mgr.Commit(t)
+	return e, nil
 }
 
-// Close writes everything out.
+// redoTarget is where recovery applies the log.
+type redoTarget struct {
+	*buffer.Pool
+	status *txn.StatusTable
+}
+
+func (r redoTarget) CreateFile(id uint32) error { return r.Disk().CreateFile(id) }
+func (r redoTarget) DropFile(id uint32) error   { return r.ForgetFile(id) }
+func (r redoTarget) Ended(txid uint64, committed bool) {
+	if committed {
+		r.status.Set(txid, txn.Committed)
+	} else {
+		r.status.Set(txid, txn.Aborted)
+	}
+}
+
+func (e *Engine) open() error {
+	ctl, err := storage.ReadControl(e.dir)
+	if err != nil {
+		return err
+	}
+	if e.disk, err = storage.OpenDiskManager(e.dir); err != nil {
+		return err
+	}
+	if e.faults != nil {
+		e.disk.Faults = e.faults
+	}
+	e.pool = buffer.New(e.disk, e.cfg.BufferPoolMB<<20/storage.PageSize)
+	status, err := txn.LoadStatusTable(e.dir)
+	if err != nil {
+		return err
+	}
+	info, err := wal.Recover(e.dir, ctl, redoTarget{e.pool, status})
+	if err != nil {
+		return err
+	}
+	lost := status.Settle(info.NextTxid)
+	if info.Clean {
+		e.log.Info("the last shutdown was clean")
+	} else {
+		e.log.Info("recovered from the log", "records", info.Records, "unfinished_transactions", lost, "end_lsn", info.End)
+	}
+	if e.wal, err = wal.OpenWriter(e.dir, info.End, e.cfg.WALBufferMB<<20, uint64(e.cfg.CheckpointWALMB)<<20); err != nil {
+		return err
+	}
+	if e.faults != nil {
+		e.wal.Faults = e.faults
+	}
+	e.pool.SetLog(e.wal)
+	e.mgr = txn.NewManager(info.NextTxid, status)
+	e.mgr.SetLog(e.wal)
+	e.ckpt = wal.NewCheckpointer(e.wal, e.dir, ckptSource{e}, e.log)
+	if err := e.ckpt.Run(false); err != nil {
+		return err
+	}
+	t := e.mgr.Begin()
+	if e.cat, err = catalog.Open(e.pool, t); err != nil {
+		return err
+	}
+	if err := e.mgr.Commit(t); err != nil {
+		return err
+	}
+	if err := e.removeOrphans(); err != nil {
+		return err
+	}
+	e.bg.Add(1)
+	go func() {
+		defer e.bg.Done()
+		e.ckpt.Loop(e.stop, e.ckptEvery)
+	}()
+	return nil
+}
+
+// removeOrphans deletes data files the catalog does not know: those of
+// tables dropped before the last shutdown, and of CREATE statements that
+// never committed. No snapshot from before the start can need them.
+func (e *Engine) removeOrphans() error {
+	known := e.cat.Files()
+	for _, id := range e.disk.FileIDs() {
+		if !known[id] {
+			e.log.Info("removing an unused data file", "file", id)
+			if err := e.pool.DropFile(0, id); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// ckptSource connects the checkpointer to the engine.
+type ckptSource struct{ e *Engine }
+
+func (c ckptSource) Freeze(start func()) (uint64, []uint64) { return c.e.mgr.Freeze(start) }
+func (c ckptSource) FlushPages() error {
+	if err := c.e.pool.FlushAll(); err != nil {
+		return err
+	}
+	return c.e.disk.SyncAll()
+}
+func (c ckptSource) SaveStatus() error { return c.e.mgr.StatusTable().Save(c.e.dir) }
+
+// Close shuts down cleanly: open transactions roll back, and a last
+// checkpoint leaves nothing to recover. Sessions must have stopped.
 func (e *Engine) Close() error {
-	e.mgr.Close()
-	if err := e.pool.FlushAll(); err != nil {
-		return err
+	e.stopBackground()
+	e.sessMu.Lock()
+	for s := range e.sessions {
+		if s.txn != nil {
+			e.mgr.Abort(s.txn)
+			s.set(nil, false, false)
+		}
 	}
-	if err := e.disk.SyncAll(); err != nil {
-		return err
+	e.sessMu.Unlock()
+	err := e.ckpt.Run(true)
+	e.release()
+	return err
+}
+
+func (e *Engine) stopBackground() {
+	e.stopOnce.Do(func() { close(e.stop) })
+	e.bg.Wait()
+}
+
+// release closes files without writing anything.
+func (e *Engine) release() {
+	if e.mgr != nil {
+		e.mgr.Close()
 	}
-	if err := e.mgr.StatusTable().Save(e.dir); err != nil {
-		return err
+	if e.wal != nil {
+		e.wal.Close()
 	}
-	if err := storage.WriteControl(e.dir, &storage.Control{Version: storage.FormatVersion, NextTxid: e.mgr.NextID(), CleanShutdown: true}); err != nil {
-		return err
+	if e.disk != nil {
+		e.disk.Close()
 	}
-	return e.disk.Close()
 }
 
 // Session is one client's state.

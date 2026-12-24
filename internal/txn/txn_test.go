@@ -249,3 +249,19 @@ func TestLockStress(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+// data/xact may know ids that recovery hands out again; they must start fresh.
+func TestSettleForgetsReusedIDs(t *testing.T) {
+	s := NewStatusTable()
+	s.Set(5, Committed)
+	s.Set(12, Committed)
+	s.Set(13, Aborted)
+	if n := s.Settle(10); n != 7 { // 2..9 without 5
+		t.Fatalf("%d transactions aborted", n)
+	}
+	for id, want := range map[uint64]Status{1: Committed, 5: Committed, 6: Aborted, 9: Aborted, 10: InProgress, 12: InProgress, 13: InProgress} {
+		if s.Get(id) != want {
+			t.Errorf("txid %d: status %d, want %d", id, s.Get(id), want)
+		}
+	}
+}
