@@ -46,6 +46,8 @@ func Build(ctx *Context, n planner.Node) (Operator, error) {
 		switch n := n.(type) {
 		case *planner.SeqScan:
 			return &seqScan{ctx: ctx, table: n.Table}, nil
+		case *planner.IndexScan:
+			return &indexScan{ctx: ctx, plan: n}, nil
 		case *planner.ViewScan:
 			return &viewScan{table: n.Table}, nil
 		case *planner.Values:

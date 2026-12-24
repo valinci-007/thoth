@@ -62,3 +62,14 @@ Nothing here changes an on-disk format, a WAL record or a wire message from the 
 - Once a log write or fsync fails, every later commit and page write fails too, until a restart.
 - At startup, data files that no committed catalog row mentions are deleted.
 - Two crash tests: `TestKillDashNine` kills a real server process, and `TestPowerLoss` also loses, keeps or tears every write that was not forced to disk. `THOTH_CRASHES=1000 go test ./internal/server -run 'KillDashNine|PowerLoss' -v` runs the full check.
+
+## M8 Indexes
+
+- Single-column indexes only, as planned; `CREATE INDEX i ON t (a, b)` answers 0A000.
+- The root of a B+tree always stays on page 1. When it splits, its content moves to two new pages below it. So `root_page_id` in `sys_indexes` never changes, and no reader has to look the root up.
+- The flags byte of a B+tree page holds its level (0 = leaf).
+- Every entry carries the record id, in unique indexes too: with MVCC, several versions of a row share a key. Uniqueness is checked under a lock on the key (64 per index), against the current state of the transactions rather than the snapshot, as the plan asks.
+- A leaf that splits at its right end stays full, so ascending keys give full pages.
+- CREATE INDEX sorts all entries and builds the tree bottom up.
+- An INT column compared with a DOUBLE constant is compared as DOUBLE and does not use the index.
+- The index behind a PRIMARY KEY is named `<table>_pkey` and cannot be dropped on its own.

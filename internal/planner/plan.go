@@ -19,6 +19,14 @@ type Node interface {
 type (
 	// SeqScan reads a whole table.
 	SeqScan struct{ Table *catalog.TableInfo }
+	// IndexScan reads the rows whose indexed column lies between two bounds,
+	// in index order. A nil bound is open. NULLs never match.
+	IndexScan struct {
+		Table        *catalog.TableInfo
+		Index        *catalog.IndexInfo
+		Lo, Hi       binder.Expr
+		LoInc, HiInc bool
+	}
 	// ViewScan reads a system view.
 	ViewScan struct{ Table *catalog.TableInfo }
 	// Values produces rows of constants; SELECT without FROM uses one empty row.
@@ -63,6 +71,7 @@ type (
 )
 
 func (*SeqScan) Children() []Node   { return nil }
+func (*IndexScan) Children() []Node { return nil }
 func (*ViewScan) Children() []Node  { return nil }
 func (*Values) Children() []Node    { return nil }
 func (n *Filter) Children() []Node  { return []Node{n.Child} }
@@ -73,7 +82,29 @@ func (n *Insert) Children() []Node  { return []Node{n.Child} }
 func (n *Update) Children() []Node  { return []Node{n.Child} }
 func (n *Delete) Children() []Node  { return []Node{n.Child} }
 
-func (n *SeqScan) Label() string  { return "SeqScan on " + n.Table.Name }
+func (n *SeqScan) Label() string { return "SeqScan on " + n.Table.Name }
+func (n *IndexScan) Label() string {
+	return "IndexScan on " + n.Table.Name + " using " + n.Index.Name + " (" + n.condition() + ")"
+}
+
+func (n *IndexScan) condition() string {
+	c := n.Table.Cols[n.Index.Col].Name
+	if n.Lo != nil && n.Lo == n.Hi {
+		return c + " = " + n.Lo.String()
+	}
+	var s []string
+	bound := func(e binder.Expr, op string, inc bool) {
+		if e != nil {
+			if inc {
+				op += "="
+			}
+			s = append(s, c+" "+op+" "+e.String())
+		}
+	}
+	bound(n.Lo, ">", n.LoInc)
+	bound(n.Hi, "<", n.HiInc)
+	return strings.Join(s, " AND ")
+}
 func (n *ViewScan) Label() string { return "ViewScan on " + n.Table.Name }
 func (n *Values) Label() string {
 	if len(n.Rows) == 1 {

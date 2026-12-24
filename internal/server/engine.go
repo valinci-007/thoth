@@ -471,6 +471,32 @@ func (e *Engine) run(s *Session, t *txn.Txn, stmt sql.Stmt, out Sink) (string, e
 			return "", err
 		}
 		return "DROP TABLE", e.cat.DropTable(t, ti)
+	case *sql.CreateIndexStmt:
+		if err := t.Lock(txn.DDLLock, txn.Exclusive); err != nil {
+			return "", err
+		}
+		ti, err := e.table(t, st.Table, txn.Exclusive)
+		if err != nil {
+			return "", err
+		}
+		col := ti.Column(st.Column)
+		if col < 0 {
+			return "", errs.New(errs.UndefinedColumn, "column %q does not exist in %q", st.Column, st.Table)
+		}
+		_, err = e.cat.CreateIndex(t, ti, st.Name, col, st.Unique)
+		return "CREATE INDEX", err
+	case *sql.DropIndexStmt:
+		if err := t.Lock(txn.DDLLock, txn.Exclusive); err != nil {
+			return "", err
+		}
+		ti, ix, err := e.cat.Index(t, st.Name)
+		if err != nil {
+			return "", err
+		}
+		if err := t.Lock(ti.ID, txn.Exclusive); err != nil {
+			return "", err
+		}
+		return "DROP INDEX", e.cat.DropIndex(t, ti, ix)
 	case *sql.ExplainStmt:
 		n, err := e.plan(t, st.Stmt)
 		if err != nil {

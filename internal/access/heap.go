@@ -248,6 +248,21 @@ func (h *Heap) Get(t *txn.Txn, rid storage.RecordID) ([]byte, error) {
 	return append([]byte(nil), tup...), nil
 }
 
+// View calls f with the tuple if it is visible to t. The bytes are valid only
+// during the call, and f must not touch other pages.
+func (h *Heap) View(t *txn.Txn, rid storage.RecordID, f func(tuple []byte) error) (bool, error) {
+	pg, err := h.pool.Fetch(rid.Page, buffer.ModeRead)
+	if err != nil {
+		return false, err
+	}
+	defer h.pool.Unpin(pg, false)
+	tup := storage.Item(pg.Data, int(rid.Slot))
+	if tup == nil || !t.Visible(tup) {
+		return false, nil
+	}
+	return true, f(tup)
+}
+
 // FreeSlots reclaims dead tuples on one page and compacts it.
 func (h *Heap) FreeSlots(txid uint64, page uint32, slots []uint16) error {
 	pg, err := h.pool.Fetch(h.pageID(page), buffer.ModeWrite)

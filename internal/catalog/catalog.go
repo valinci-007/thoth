@@ -51,6 +51,7 @@ type IndexInfo struct {
 	Unique  bool
 	FileID  uint32
 	Root    uint32
+	Tree    *access.BTree
 }
 
 // Column finds a column by name, or returns -1.
@@ -206,7 +207,12 @@ func Open(pool *buffer.Pool, t *txn.Txn) (*Catalog, error) {
 		if ti == nil {
 			return errs.New(errs.Corruption, "catalog: index %q has no table", r[2].S)
 		}
-		ti.Indexes = append(ti.Indexes, c.newIndex(uint32(r[0].I), ti.ID, r[2].S, int(r[3].I), r[4].IsTrue(), uint32(r[5].I), uint32(r[6].I)))
+		ix := &IndexInfo{ID: uint32(r[0].I), TableID: ti.ID, Name: r[2].S, Col: int(r[3].I), Unique: r[4].IsTrue(), FileID: uint32(r[5].I), Root: uint32(r[6].I)}
+		if ix.Col < 0 || ix.Col >= len(ti.Cols) {
+			return errs.New(errs.Corruption, "catalog: index %q is on column %d of %q", ix.Name, ix.Col, ti.Name)
+		}
+		ix.Tree = access.OpenBTree(pool, ix.FileID, ix.Root, ti.Heap.FileID, &ti.Cols[ix.Col])
+		ti.Indexes = append(ti.Indexes, ix)
 		return nil
 	})
 	if err != nil {
@@ -225,10 +231,6 @@ func Open(pool *buffer.Pool, t *txn.Txn) (*Catalog, error) {
 var typeByName = map[string]access.Type{
 	"INT": access.TypeInt, "DOUBLE": access.TypeDouble, "BOOLEAN": access.TypeBool,
 	"VARCHAR": access.TypeVarchar, "TIMESTAMP": access.TypeTimestamp,
-}
-
-func (c *Catalog) newIndex(id, tableID uint32, name string, col int, unique bool, file, root uint32) *IndexInfo {
-	return &IndexInfo{ID: id, TableID: tableID, Name: name, Col: col, Unique: unique, FileID: file, Root: root}
 }
 
 // AddView registers a system view: a read-only table computed on demand.
@@ -384,7 +386,74 @@ func (c *Catalog) CreateTable(t *txn.Txn, name string, cols []access.Column) (*T
 		return nil, err
 	}
 	c.publish(t, name, ti)
+	for i, col := range cols {
+		if col.PrimaryKey {
+			return c.CreateIndex(t, ti, name+"_pkey", i, true)
+		}
+	}
 	return ti, nil
+}
+
+// CreateIndex adds an index to a table and fills it. The caller holds the
+// table lock exclusively. It returns the table's new definition.
+func (c *Catalog) CreateIndex(t *txn.Txn, ti *TableInfo, name string, col int, unique bool) (*TableInfo, error) {
+	if ti.System {
+		return nil, errs.New(errs.InsufficientRights, "%q is a system table", ti.Name)
+	}
+	if len(name) > MaxName+8 {
+		return nil, errs.New(errs.ProgramLimit, "index name is longer than %d bytes", MaxName+8)
+	}
+	if _, _, err := c.Index(t, name); err == nil {
+		return nil, errs.New(errs.DuplicateTable, "index %q already exists", name)
+	}
+	id, err := c.nextID(t, seqIndex)
+	if err != nil {
+		return nil, err
+	}
+	fileID, err := c.nextID(t, seqFile)
+	if err != nil {
+		return nil, err
+	}
+	c.dropOnAbort(t, fileID)
+	ix := &IndexInfo{ID: id, TableID: ti.ID, Name: name, Col: col, Unique: unique, FileID: fileID, Root: access.RootPage}
+	if ix.Tree, err = access.CreateBTree(c.pool, t, fileID, id, ti.Heap.FileID, &ti.Cols[col]); err != nil {
+		return nil, err
+	}
+	dup, err := access.BuildIndex(t, ti.Heap, ti.Cols, col, ix.Tree, unique)
+	if err != nil {
+		return nil, err
+	}
+	if dup != nil {
+		return nil, errs.New(errs.UniqueViolation, "cannot create unique index %q: %s appears more than once in %q", name, dup, ti.Cols[col].Name)
+	}
+	if err := c.sysInsert(t, SysIndexesID, access.Int(int64(id)), access.Int(int64(ti.ID)), access.Varchar(name), access.Int(int64(col)),
+		access.Bool(unique), access.Int(int64(fileID)), access.Int(int64(ix.Root))); err != nil {
+		return nil, err
+	}
+	changed := *ti
+	changed.Indexes = append(ti.Indexes[:len(ti.Indexes):len(ti.Indexes)], ix)
+	c.publish(t, ti.Name, &changed)
+	return &changed, nil
+}
+
+// DropIndex removes an index. The caller holds the table lock exclusively.
+func (c *Catalog) DropIndex(t *txn.Txn, ti *TableInfo, ix *IndexInfo) error {
+	if ti.Cols[ix.Col].PrimaryKey && ix.Name == ti.Name+"_pkey" {
+		return errs.New(errs.NotSupported, "index %q enforces the PRIMARY KEY of %q", ix.Name, ti.Name)
+	}
+	if err := c.sysDelete(t, SysIndexesID, func(r []access.Value) bool { return r[0].I == int64(ix.ID) }); err != nil {
+		return err
+	}
+	changed := *ti
+	changed.Indexes = nil
+	for _, x := range ti.Indexes {
+		if x.ID != ix.ID {
+			changed.Indexes = append(changed.Indexes, x)
+		}
+	}
+	c.publish(t, ti.Name, &changed)
+	t.OnCommit(func() { c.queueDrop(t.ID, ix.FileID) })
+	return nil
 }
 
 // dropOnAbort queues a file for removal if t does not commit.

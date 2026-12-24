@@ -29,9 +29,12 @@ const (
 	bankStart    = 1000
 )
 
-const bankSchema = `CREATE TABLE acc (id INT, bal INT);
-	CREATE TABLE ledger (id INT, src INT, dst INT, amt INT, pad VARCHAR(700));
-	CREATE TABLE ghosts (id INT)`
+const bankSchema = `CREATE TABLE acc (id INT PRIMARY KEY, bal INT);
+	CREATE TABLE ledger (id INT PRIMARY KEY, src INT, dst INT, amt INT, pad VARCHAR(700));
+	CREATE INDEX ledger_dst ON ledger (dst);
+	CREATE INDEX ledger_pad ON ledger (pad);
+	CREATE TABLE ghosts (id INT);
+	CREATE INDEX ghosts_id ON ghosts (id)`
 
 // executor is a session, in-process or over the network.
 type executor interface {
@@ -131,7 +134,7 @@ func checkBank(q executor, book *ledgerBook) error {
 		return err
 	}
 	num := func(s string) int { n, _ := strconv.Atoi(s); return n }
-	found := map[int]bool{}
+	found, perDst := map[int]bool{}, make([]int, bankAccounts)
 	for _, r := range rows {
 		id := num(r[0])
 		if found[id] {
@@ -143,6 +146,16 @@ func checkBank(q executor, book *ledgerBook) error {
 		}
 		want[num(r[1])] -= num(r[3])
 		want[num(r[2])] += num(r[3])
+		perDst[num(r[2])]++
+	}
+	for d, n := range perDst { // the same rows through an index
+		rows, err := q.query(fmt.Sprintf("SELECT id FROM ledger WHERE dst = %d", d))
+		if err != nil {
+			return err
+		}
+		if len(rows) != n {
+			return fmt.Errorf("the index finds %d ledger rows for account %d, the table has %d", len(rows), d, n)
+		}
 	}
 	for id := range book.acked {
 		if !found[id] {
@@ -532,6 +545,9 @@ func powerLane(t *testing.T, seed int64, rounds int) {
 			err = setupBank(x)
 		} else {
 			err = checkBank(x, book)
+			if err == nil {
+				err = checkIndexes(e)
+			}
 		}
 		if err != nil {
 			t.Fatalf("round %d: %v", i, err)

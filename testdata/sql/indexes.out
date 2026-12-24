@@ -1,0 +1,307 @@
+CREATE TABLE t (id INT PRIMARY KEY, email VARCHAR(30), age INT, score DOUBLE);
+-- CREATE TABLE
+
+INSERT INTO t VALUES (3, 'c@x', 30, 1.5), (1, 'a@x', 10, -2), (2, 'b@x', NULL, NULL), (5, NULL, 50, 0), (4, NULL, 40, 9);
+-- INSERT 5
+
+INSERT INTO t VALUES (3, 'dup', 1, 1);
+-- ERROR 23505: id = 3 already exists (unique index "t_pkey")
+
+INSERT INTO t VALUES (NULL, 'x', 1, 1);
+-- ERROR 23502: column "id" cannot be NULL
+
+SELECT id FROM t WHERE id = 3;
+id INT
+3
+-- SELECT 1
+
+EXPLAIN SELECT id FROM t WHERE id = 3;
+plan VARCHAR
+Project (id)
+  IndexScan on t using t_pkey (id = 3)
+-- EXPLAIN
+
+EXPLAIN SELECT id FROM t WHERE 3 = id AND age > 5;
+plan VARCHAR
+Project (id)
+  Filter (age > 5)
+    IndexScan on t using t_pkey (id = 3)
+-- EXPLAIN
+
+EXPLAIN SELECT id FROM t WHERE age = 30;
+plan VARCHAR
+Project (id)
+  Filter (age = 30)
+    SeqScan on t
+-- EXPLAIN
+
+CREATE INDEX t_age ON t (age);
+-- CREATE INDEX
+
+CREATE UNIQUE INDEX t_email ON t (email);
+-- CREATE INDEX
+
+CREATE INDEX t_age ON t (id);
+-- ERROR 42P07: index "t_age" already exists
+
+CREATE INDEX nope ON t (missing);
+-- ERROR 42703: column "missing" does not exist in "t"
+
+CREATE INDEX nope ON missing (id);
+-- ERROR 42P01: table "missing" does not exist
+
+EXPLAIN SELECT id FROM t WHERE age = 30;
+plan VARCHAR
+Project (id)
+  IndexScan on t using t_age (age = 30)
+-- EXPLAIN
+
+EXPLAIN SELECT id FROM t WHERE age > 10 AND age <= 40 AND age <> 30;
+plan VARCHAR
+Project (id)
+  Filter (age <> 30)
+    IndexScan on t using t_age (age > 10 AND age <= 40)
+-- EXPLAIN
+
+EXPLAIN SELECT id FROM t WHERE age > 10 AND id = 4;
+plan VARCHAR
+Project (id)
+  Filter (age > 10)
+    IndexScan on t using t_pkey (id = 4)
+-- EXPLAIN
+
+EXPLAIN SELECT id FROM t WHERE age > 10 AND email = 'x' AND age = 20;
+plan VARCHAR
+Project (id)
+  Filter (age > 10 AND age = 20)
+    IndexScan on t using t_email (email = 'x')
+-- EXPLAIN
+
+EXPLAIN SELECT id FROM t WHERE age = 30.5;
+plan VARCHAR
+Project (id)
+  Filter (age = 30.5)
+    SeqScan on t
+-- EXPLAIN
+
+EXPLAIN SELECT id FROM t WHERE age IS NULL OR age = 1;
+plan VARCHAR
+Project (id)
+  Filter ((age IS NULL OR age = 1))
+    SeqScan on t
+-- EXPLAIN
+
+SELECT id, age FROM t WHERE age > 10 AND age <= 40;
+id INT | age INT
+3 | 30
+4 | 40
+-- SELECT 2
+
+SELECT id, age FROM t WHERE age < 40;
+id INT | age INT
+1 | 10
+3 | 30
+-- SELECT 2
+
+SELECT id, age FROM t WHERE age >= 40 AND age >= 45;
+id INT | age INT
+5 | 50
+-- SELECT 1
+
+SELECT id FROM t WHERE age = 10 AND age = 30;
+id INT
+-- SELECT 0
+
+SELECT id FROM t WHERE age = NULL;
+id INT
+-- SELECT 0
+
+EXPLAIN SELECT id FROM t WHERE age > 0 ORDER BY age;
+plan VARCHAR
+Project (id)
+  IndexScan on t using t_age (age > 0)
+-- EXPLAIN
+
+EXPLAIN SELECT id FROM t WHERE age > 0 ORDER BY age DESC;
+plan VARCHAR
+Project (id)
+  Sort (age DESC)
+    IndexScan on t using t_age (age > 0)
+-- EXPLAIN
+
+EXPLAIN SELECT id FROM t WHERE age > 0 ORDER BY age, id;
+plan VARCHAR
+Project (id)
+  Sort (age, id)
+    IndexScan on t using t_age (age > 0)
+-- EXPLAIN
+
+SELECT age FROM t WHERE age > 0 ORDER BY age LIMIT 2;
+age INT
+10
+30
+-- SELECT 2
+
+UPDATE t SET id = 1 WHERE id = 2;
+-- ERROR 23505: id = 1 already exists (unique index "t_pkey")
+
+UPDATE t SET id = 20, email = 'z@x' WHERE id = 2;
+-- UPDATE 1
+
+SELECT id FROM t WHERE id = 2;
+id INT
+-- SELECT 0
+
+SELECT email FROM t WHERE id = 20;
+email VARCHAR
+z@x
+-- SELECT 1
+
+UPDATE t SET email = 'a@x' WHERE id = 20;
+-- ERROR 23505: email = 'a@x' already exists (unique index "t_email")
+
+UPDATE t SET email = email WHERE id = 20;
+-- UPDATE 1
+
+UPDATE t SET age = age + 1 WHERE age > 5;
+-- UPDATE 4
+
+SELECT age FROM t WHERE age > 0;
+age INT
+11
+31
+41
+51
+-- SELECT 4
+
+DELETE FROM t WHERE id = 1;
+-- DELETE 1
+
+INSERT INTO t VALUES (1, 'a@x', 11, 1);
+-- INSERT 1
+
+SELECT id FROM t WHERE email = 'a@x';
+id INT
+1
+-- SELECT 1
+
+BEGIN;
+-- BEGIN
+
+DELETE FROM t WHERE id = 1;
+-- DELETE 1
+
+INSERT INTO t VALUES (1, 'new', 1, 1);
+-- INSERT 1
+
+SELECT email FROM t WHERE id = 1;
+email VARCHAR
+new
+-- SELECT 1
+
+ROLLBACK;
+-- ROLLBACK
+
+SELECT email FROM t WHERE id = 1;
+email VARCHAR
+a@x
+-- SELECT 1
+
+CREATE UNIQUE INDEX t_score ON t (score);
+-- CREATE INDEX
+
+CREATE INDEX t_score ON t (score);
+-- ERROR 42P07: index "t_score" already exists
+
+SELECT score FROM t WHERE score <= 1.5;
+score DOUBLE
+0
+1
+1.5
+-- SELECT 3
+
+SELECT score FROM t WHERE score = 1;
+score DOUBLE
+1
+-- SELECT 1
+
+EXPLAIN SELECT score FROM t WHERE score = 1;
+plan VARCHAR
+Project (score)
+  IndexScan on t using t_score (score = 1)
+-- EXPLAIN
+
+DROP INDEX t_score;
+-- DROP INDEX
+
+DROP INDEX t_score;
+-- ERROR 42704: index "t_score" does not exist
+
+DROP INDEX t_pkey;
+-- ERROR 0A000: index "t_pkey" enforces the PRIMARY KEY of "t"
+
+EXPLAIN SELECT score FROM t WHERE score = 1;
+plan VARCHAR
+Project (score)
+  Filter (score = 1)
+    SeqScan on t
+-- EXPLAIN
+
+SELECT name, column_ordinal, is_unique FROM sys_indexes ORDER BY index_id;
+name VARCHAR | column_ordinal INT | is_unique BOOLEAN
+t_pkey | 0 | true
+t_age | 2 | false
+t_email | 1 | true
+-- SELECT 3
+
+EXPLAIN UPDATE t SET age = 0 WHERE id = 5;
+plan VARCHAR
+Update t (age = 0)
+  IndexScan on t using t_pkey (id = 5)
+-- EXPLAIN
+
+EXPLAIN DELETE FROM t WHERE id >= 5;
+plan VARCHAR
+Delete from t
+  IndexScan on t using t_pkey (id >= 5)
+-- EXPLAIN
+
+DROP TABLE t;
+-- DROP TABLE
+
+SELECT name FROM sys_indexes;
+name VARCHAR
+-- SELECT 0
+
+CREATE TABLE s (name VARCHAR(10), PRIMARY KEY (name));
+-- CREATE TABLE
+
+INSERT INTO s VALUES ('b'), ('a'), (''), ('ab');
+-- INSERT 4
+
+SELECT name FROM s WHERE name >= 'a' AND name < 'b';
+name VARCHAR
+a
+ab
+-- SELECT 2
+
+CREATE TABLE two (a INT PRIMARY KEY, b INT PRIMARY KEY);
+-- ERROR 42601: table "two" has more than one PRIMARY KEY
+
+CREATE TABLE ts (at TIMESTAMP PRIMARY KEY, ok BOOLEAN);
+-- CREATE TABLE
+
+INSERT INTO ts VALUES ('2026-01-01', TRUE), ('1999-12-31', FALSE);
+-- INSERT 2
+
+SELECT at FROM ts WHERE at < '2000-01-01';
+at TIMESTAMP
+1999-12-31 00:00:00
+-- SELECT 1
+
+EXPLAIN SELECT at FROM ts WHERE at < '2000-01-01';
+plan VARCHAR
+Project (at)
+  IndexScan on ts using ts_pkey (at < TIMESTAMP '2000-01-01 00:00:00')
+-- EXPLAIN
+
