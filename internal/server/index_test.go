@@ -17,8 +17,12 @@ import (
 
 // checkIndexes verifies every index against its heap: the tree is well
 // formed, every entry points to a row version with that key, and every version
-// that could be visible has its entry. No statement may be running.
+// has its entry. Only a dead version may lack one: vacuum deletes the entry
+// first and frees the slot after, and a crash can fall in between. No
+// statement may be running.
 func checkIndexes(e *Engine) error {
+	e.vacuumMu.Lock()
+	defer e.vacuumMu.Unlock()
 	t := e.mgr.Begin()
 	defer e.mgr.Abort(t)
 	for _, ti := range e.cat.Tables(t) {
@@ -59,7 +63,10 @@ func checkIndexes(e *Engine) error {
 						return err
 					}
 					id := string(k) + storage.RecordID{Page: pg.ID, Slot: uint16(i)}.String()
-					if !entries[id] && e.mgr.Status(storage.TupleXmin(tup)) != txn.Aborted {
+					xmax := storage.TupleXmax(tup)
+					dead := e.mgr.Status(storage.TupleXmin(tup)) == txn.Aborted ||
+						xmax != 0 && xmax < e.mgr.Horizon() && e.mgr.Status(xmax) == txn.Committed
+					if !entries[id] && !dead {
 						return fmt.Errorf("index %s: no entry for the row version at %d:%d", ix.Name, p, i)
 					}
 					delete(entries, id)

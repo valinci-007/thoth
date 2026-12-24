@@ -22,7 +22,7 @@ func TestCatalogSurvivesReopen(t *testing.T) {
 	}
 	m := txn.NewManager(2, txn.NewStatusTable())
 	tx := m.Begin()
-	c, err := Open(pool, tx)
+	c, err := Open(pool, tx, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -53,7 +53,7 @@ func TestCatalogSurvivesReopen(t *testing.T) {
 	}
 	m.Commit(other)
 
-	c2, err := Open(pool, m.Begin())
+	c2, err := Open(pool, m.Begin(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

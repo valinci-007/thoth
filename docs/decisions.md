@@ -80,3 +80,12 @@ Nothing here changes an on-disk format, a WAL record or a wire message from the 
 - A nested-loop join keeps the inner rows in memory after the first pass, up to `sort_mem_mb`. Beyond that it reads the inner side again for each outer row.
 - Conditions on the inner table alone show up on the join in EXPLAIN when the join uses an index, because they run on the joined row.
 - SUM of INT is INT and reports an overflow (22003); AVG is always DOUBLE. Aggregates skip NULLs, and without rows all but COUNT return NULL.
+
+## M10 Vacuum and operations
+
+- The background vacuum looks at every table once a minute, as planned. It also wakes as soon as a table passes the threshold (more than 50 dead versions and more than 20% of its rows). Waiting a full minute would let a busy table grow far beyond twice its live size.
+- Vacuum frees space for reuse, but it does not shrink files. Giving trailing pages back would need a WAL record type that the plan does not have.
+- For each page, vacuum notes the dead versions, deletes their index entries and then frees the slots, without holding the page latch in between. Dead versions stay dead, and holding the latch while going into an index could deadlock with a reader. After a crash in between, a dead version can lack its index entry until the next vacuum; that is harmless.
+- `VACUUM` cannot run inside a transaction (25001).
+- Table names that start with `sys_` are reserved.
+- `sys_stats` is one row of counters since the server started. `sys_locks` has one row per waiting transaction and transaction in its way.

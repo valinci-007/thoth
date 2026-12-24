@@ -84,6 +84,26 @@ func (t *Txn) Lock(table uint32, mode LockMode) error {
 	return err
 }
 
+// TryLock takes a table lock only if that needs no waiting.
+func (t *Txn) TryLock(table uint32, mode LockMode) bool {
+	m := t.mgr
+	m.waitMu.Lock()
+	defer m.waitMu.Unlock()
+	if t.held[table] >= mode {
+		return true
+	}
+	l := m.locks[table]
+	if l == nil {
+		l = &tableLock{holders: map[*Txn]LockMode{}}
+		m.locks[table] = l
+	}
+	if !l.free(t, mode) || len(l.queue) > 0 {
+		return false
+	}
+	l.holders[t], t.held[table] = mode, mode
+	return true
+}
+
 // free reports whether t can hold the lock beside the other holders.
 func (l *tableLock) free(t *Txn, mode LockMode) bool {
 	for h, hm := range l.holders {

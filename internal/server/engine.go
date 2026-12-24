@@ -60,6 +60,9 @@ type Engine struct {
 	faults    Faults        // tests only
 	ckptEvery time.Duration // checkpoint interval
 
+	vacuumSignal chan struct{}
+	vacuumMu     sync.Mutex // one vacuum at a time
+
 	stop     chan struct{} // ends the background goroutines
 	stopOnce sync.Once
 	bg       sync.WaitGroup
@@ -109,7 +112,8 @@ func InitDatabase(dir string) error {
 // OpenEngine opens a data directory, recovering from a crash if needed.
 func OpenEngine(dir string, cfg config.Config, opts ...Option) (*Engine, error) {
 	e := &Engine{cfg: cfg, dir: dir, log: slog.New(slog.DiscardHandler), sessions: map[*Session]bool{}, stop: make(chan struct{}),
-		ckptEvery: time.Duration(cfg.CheckpointSeconds) * time.Second}
+		vacuumSignal: make(chan struct{}, 1),
+		ckptEvery:    time.Duration(cfg.CheckpointSeconds) * time.Second}
 	for _, o := range opts {
 		o(e)
 	}
@@ -176,7 +180,7 @@ func (e *Engine) open() error {
 		return err
 	}
 	t := e.mgr.Begin()
-	if e.cat, err = catalog.Open(e.pool, t); err != nil {
+	if e.cat, err = catalog.Open(e.pool, t, e.wantVacuum); err != nil {
 		return err
 	}
 	if err := e.mgr.Commit(t); err != nil {
@@ -185,10 +189,15 @@ func (e *Engine) open() error {
 	if err := e.removeOrphans(); err != nil {
 		return err
 	}
-	e.bg.Add(1)
+	e.addViews()
+	e.bg.Add(2)
 	go func() {
 		defer e.bg.Done()
 		e.ckpt.Loop(e.stop, e.ckptEvery)
+	}()
+	go func() {
+		defer e.bg.Done()
+		e.vacuumLoop()
 	}()
 	return nil
 }
@@ -365,11 +374,27 @@ func (e *Engine) ExecuteTo(s *Session, text string, out Sink) error {
 	return nil
 }
 
+// slowQuery is the duration from which a statement is logged.
+const slowQuery = time.Second
+
+func clip(s string, n int) string {
+	if len(s) > n {
+		return s[:n] + "..."
+	}
+	return s
+}
+
 // statement runs one statement: transaction control, or anything else inside
 // the session's transaction or one of its own.
 func (e *Engine) statement(s *Session, p sql.Parsed, out Sink) error {
 	s.setQuery(p.Text)
-	defer s.setQuery("")
+	began := time.Now()
+	defer func() {
+		s.setQuery("")
+		if d := time.Since(began); d >= slowQuery {
+			e.log.Warn("slow query", "session", s.ID, "ms", d.Milliseconds(), "query", clip(p.Text, 1000))
+		}
+	}()
 	switch p.Stmt.(type) {
 	case *sql.BeginStmt:
 		if s.failed {
@@ -497,6 +522,11 @@ func (e *Engine) run(s *Session, t *txn.Txn, stmt sql.Stmt, out Sink) (string, e
 			return "", err
 		}
 		return "DROP INDEX", e.cat.DropIndex(t, ti, ix)
+	case *sql.VacuumStmt:
+		if s.InTxn() {
+			return "", errs.New(errs.ActiveTransaction, "VACUUM cannot run inside a transaction")
+		}
+		return "VACUUM", e.vacuum(t, st.Table)
 	case *sql.ExplainStmt:
 		n, err := e.plan(t, st.Stmt)
 		if err != nil {

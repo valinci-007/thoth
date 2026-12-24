@@ -5,6 +5,7 @@ package catalog
 import (
 	"fmt"
 	"sort"
+	"strings"
 	"sync"
 
 	"thoth/internal/access"
@@ -105,7 +106,8 @@ type view struct{ tables map[string]*TableInfo }
 // Callers of the methods that change it hold txn.DDLLock, so at most one
 // transaction has uncommitted DDL.
 type Catalog struct {
-	pool *buffer.Pool
+	pool   *buffer.Pool
+	onDead func()
 
 	mu      sync.RWMutex
 	tables  map[string]*TableInfo
@@ -156,21 +158,22 @@ func (c *Catalog) reset() {
 
 func (c *Catalog) openSystem() {
 	for _, d := range sysDefs {
-		ti := &TableInfo{ID: d.id, Name: d.name, Cols: d.cols, Heap: access.OpenHeap(c.pool, d.id), System: true}
+		ti := &TableInfo{ID: d.id, Name: d.name, Cols: d.cols, Heap: c.openHeap(d.id), System: true}
 		c.sys[d.id] = ti
 		c.tables[d.name] = ti
 	}
 }
 
 // Open loads the catalog into memory, reading as transaction t.
-func Open(pool *buffer.Pool, t *txn.Txn) (*Catalog, error) {
-	c := &Catalog{pool: pool}
+// onDead (may be nil) is called whenever a table has come to need a vacuum.
+func Open(pool *buffer.Pool, t *txn.Txn, onDead func()) (*Catalog, error) {
+	c := &Catalog{pool: pool, onDead: onDead}
 	c.reset()
 	c.openSystem()
 	byID := map[uint32]*TableInfo{}
 	err := c.sysScan(t, SysTablesID, func(_ storage.RecordID, r []access.Value) error {
 		if id := uint32(r[0].I); id >= FirstUserID {
-			byID[id] = &TableInfo{ID: id, Name: r[1].S, Heap: access.OpenHeap(pool, uint32(r[2].I))}
+			byID[id] = &TableInfo{ID: id, Name: r[1].S, Heap: c.openHeap(uint32(r[2].I))}
 		}
 		return nil
 	})
@@ -324,6 +327,12 @@ func (c *Catalog) publish(t *txn.Txn, name string, ti *TableInfo) {
 	v.tables[name] = ti
 }
 
+func (c *Catalog) openHeap(file uint32) *access.Heap {
+	h := access.OpenHeap(c.pool, file)
+	h.OnDead = c.onDead
+	return h
+}
+
 // Files returns every file the committed catalog refers to.
 func (c *Catalog) Files() map[uint32]bool {
 	c.mu.RLock()
@@ -355,6 +364,9 @@ func (c *Catalog) CreateTable(t *txn.Txn, name string, cols []access.Column) (*T
 	c.mu.RLock()
 	exists := c.find(t, name) != nil
 	c.mu.RUnlock()
+	if strings.HasPrefix(name, "sys_") {
+		return nil, errs.New(errs.InsufficientRights, "table names that start with sys_ are reserved")
+	}
 	if exists {
 		return nil, errs.New(errs.DuplicateTable, "table %q already exists", name)
 	}
@@ -381,6 +393,7 @@ func (c *Catalog) CreateTable(t *txn.Txn, name string, cols []access.Column) (*T
 	if err != nil {
 		return nil, err
 	}
+	h.OnDead = c.onDead
 	ti := &TableInfo{ID: id, Name: name, Cols: cols, Heap: h}
 	if err := c.writeTable(t, ti, fileID); err != nil {
 		return nil, err
@@ -465,6 +478,33 @@ func (c *Catalog) queueDrop(txid uint64, files ...uint32) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.dropped = append(c.dropped, DroppedFiles{Txid: txid, Files: files})
+}
+
+// TakeDropped hands over the files of drops that committed (and creates that
+// aborted) before the horizon. The caller deletes them.
+func (c *Catalog) TakeDropped(horizon uint64) []uint32 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var files []uint32
+	var keep []DroppedFiles
+	for _, d := range c.dropped {
+		if d.Txid < horizon {
+			files = append(files, d.Files...)
+		} else {
+			keep = append(keep, d)
+		}
+	}
+	c.dropped = keep
+	return files
+}
+
+// SystemTables lists the stored system tables.
+func (c *Catalog) SystemTables() []*TableInfo {
+	var out []*TableInfo
+	for _, d := range sysDefs {
+		out = append(out, c.sys[d.id])
+	}
+	return out
 }
 
 func (c *Catalog) writeTable(t *txn.Txn, ti *TableInfo, fileID uint32) error {

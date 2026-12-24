@@ -37,6 +37,10 @@ type Heap struct {
 	// Stored and dead versions, for the vacuum trigger. Rows is counted when
 	// the free-space map is built; Dead starts at 0 with the server.
 	Rows, Dead atomic.Int64
+	leftover   atomic.Int64 // dead versions the last vacuum had to leave
+
+	// OnDead, if set, is called when the heap has come to need a vacuum.
+	OnDead func()
 }
 
 // CreateHeap makes a new heap file with its meta page.
@@ -189,8 +193,14 @@ func (h *Heap) delta(t *txn.Txn) *delta {
 	}
 	d := &delta{}
 	t.SetLocal(deltaKey{h}, d)
-	t.OnCommit(func() { h.Dead.Add(d.deleted) })
-	t.OnAbort(func() { h.Dead.Add(d.inserted) })
+	bump := func(n int64) {
+		h.Dead.Add(n)
+		if h.OnDead != nil && h.NeedsVacuum(true) {
+			h.OnDead()
+		}
+	}
+	t.OnCommit(func() { bump(d.deleted) })
+	t.OnAbort(func() { bump(d.inserted) })
 	return d
 }
 

@@ -1,5 +1,7 @@
 
 # Own database server: design plan
+
+Choices made while building are recorded in [decisions.md](decisions.md). Where the two differ, decisions.md describes what the code does.
  · 
 ## Purpose, goals and non-goals
 We are building Thoth, a single-node relational database server that stores data on disk, survives crashes, runs concurrent transactions and answers a useful subset of SQL over the network. This document is the single source of truth for its high-level design; a coding tool should be able to build it milestone by milestone from this file alone.
