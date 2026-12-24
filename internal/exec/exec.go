@@ -60,6 +60,16 @@ func Build(ctx *Context, n planner.Node) (Operator, error) {
 		return nil, err
 	}
 	switch n := n.(type) {
+	case *planner.NestedLoopJoin:
+		inner, err := Build(ctx, n.Inner)
+		if err != nil {
+			return nil, err
+		}
+		return &nestedLoopJoin{ctx: ctx, outer: child, inner: inner, conds: n.Conds}, nil
+	case *planner.IndexNestedLoopJoin:
+		return &indexJoin{outer: child, inner: &indexScan{ctx: ctx, plan: n.Inner}, conds: n.Conds}, nil
+	case *planner.HashAggregate:
+		return &hashAggregate{child: child, keys: n.Keys, aggs: n.Aggs}, nil
 	case *planner.Filter:
 		return &filter{child: child, conds: n.Conds}, nil
 	case *planner.Project:
@@ -96,13 +106,28 @@ func rowSize(vals []access.Value) int {
 }
 
 // rowAlloc hands out rows from larger blocks, to spare the garbage collector.
-type rowAlloc struct{ block []access.Value }
+type rowAlloc struct {
+	block []access.Value
+	last  int
+}
 
 func (a *rowAlloc) get(n int) []access.Value {
-	if len(a.block) < n {
-		a.block = make([]access.Value, max(n, 32*n))
-	}
-	r := a.block[:n:n]
-	a.block = a.block[n:]
+	r := a.peek(n)
+	a.keep()
 	return r
+}
+
+// peek returns a row that the next peek hands out again unless keep is
+// called.
+func (a *rowAlloc) peek(n int) []access.Value {
+	if len(a.block) < n {
+		a.block = make([]access.Value, 32*n)
+	}
+	a.last = n
+	return a.block[:n:n]
+}
+
+func (a *rowAlloc) keep() {
+	a.block = a.block[a.last:]
+	a.last = 0
 }

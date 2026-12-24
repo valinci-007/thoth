@@ -1,0 +1,176 @@
+CREATE TABLE sales (id INT, region VARCHAR(10), rep VARCHAR(10), amount INT, rate DOUBLE);
+-- CREATE TABLE
+
+SELECT COUNT(*), COUNT(amount), SUM(amount), MIN(amount), MAX(rate), AVG(amount) FROM sales;
+count INT | count INT | sum INT | min INT | max DOUBLE | avg DOUBLE
+0 | 0 | NULL | NULL | NULL | NULL
+-- SELECT 1
+
+SELECT region, COUNT(*) FROM sales GROUP BY region;
+region VARCHAR | count INT
+-- SELECT 0
+
+INSERT INTO sales VALUES (1, 'north', 'a', 10, 0.5), (2, 'south', 'b', 20, 1.5), (3, 'north', 'b', 30, NULL), (4, NULL, 'a', 40, 2), (5, 'south', 'b', NULL, 3), (6, NULL, 'c', 5, 1);
+-- INSERT 6
+
+SELECT COUNT(*), COUNT(amount), SUM(amount), MIN(amount), MAX(rate), AVG(amount) FROM sales;
+count INT | count INT | sum INT | min INT | max DOUBLE | avg DOUBLE
+6 | 5 | 105 | 5 | 3 | 21
+-- SELECT 1
+
+SELECT region, COUNT(*), SUM(amount) FROM sales GROUP BY region ORDER BY region;
+region VARCHAR | count INT | sum INT
+NULL | 2 | 45
+north | 2 | 40
+south | 2 | 20
+-- SELECT 3
+
+SELECT region, rep, COUNT(*) n FROM sales GROUP BY region, rep ORDER BY n DESC, region, rep;
+region VARCHAR | rep VARCHAR | n INT
+south | b | 2
+NULL | a | 1
+NULL | c | 1
+north | a | 1
+north | b | 1
+-- SELECT 5
+
+SELECT SUM(amount) + 1 AS s, region FROM sales WHERE amount IS NOT NULL GROUP BY region ORDER BY SUM(amount) DESC LIMIT 2;
+s INT | region VARCHAR
+46 | NULL
+41 | north
+-- SELECT 2
+
+SELECT amount / 20 AS bucket, COUNT(*) FROM sales GROUP BY amount / 20 ORDER BY bucket;
+bucket INT | count INT
+NULL | 1
+0 | 2
+1 | 2
+2 | 1
+-- SELECT 4
+
+SELECT amount / 20 AS bucket, COUNT(*) FROM sales GROUP BY bucket ORDER BY 1 DESC;
+bucket INT | count INT
+2 | 1
+1 | 2
+0 | 2
+NULL | 1
+-- SELECT 4
+
+SELECT region FROM sales GROUP BY region ORDER BY COUNT(*) DESC, region;
+region VARCHAR
+NULL
+north
+south
+-- SELECT 3
+
+SELECT MIN(region), MAX(region), SUM(rate), AVG(rate) FROM sales;
+min VARCHAR | max VARCHAR | sum DOUBLE | avg DOUBLE
+north | south | 8 | 1.6
+-- SELECT 1
+
+SELECT region, COUNT(*) FROM sales GROUP BY 1 ORDER BY 2, 1;
+region VARCHAR | count INT
+NULL | 2
+north | 2
+south | 2
+-- SELECT 3
+
+SELECT COUNT(*) FROM sales WHERE id > 100;
+count INT
+0
+-- SELECT 1
+
+SELECT COUNT(*) + SUM(id) * 2 FROM sales;
+?column? INT
+48
+-- SELECT 1
+
+SELECT COUNT(*);
+count INT
+1
+-- SELECT 1
+
+SELECT rep, COUNT(*) FROM sales GROUP BY region;
+-- ERROR 42803: column "rep" must appear in GROUP BY or inside an aggregate
+
+SELECT rep FROM sales ORDER BY COUNT(*);
+-- ERROR 42803: column "rep" must appear in GROUP BY or inside an aggregate
+
+SELECT * FROM sales GROUP BY region;
+-- ERROR 42803: column "id" must appear in GROUP BY or inside an aggregate
+
+SELECT SUM(region) FROM sales;
+-- ERROR 42883: sum does not work on VARCHAR
+
+SELECT SUM(SUM(id)) FROM sales;
+-- ERROR 42803: aggregate calls cannot be nested
+
+SELECT id FROM sales WHERE COUNT(*) > 1;
+-- ERROR 42803: aggregate count is not allowed here
+
+SELECT region FROM sales GROUP BY COUNT(*);
+-- ERROR 42803: aggregate count is not allowed here
+
+SELECT SUM(*) FROM sales;
+-- ERROR 42883: sum(*) does not exist
+
+SELECT SUM(id, rate) FROM sales;
+-- ERROR 42883: sum takes one argument
+
+SELECT SUM(id * 9000000000000000000) FROM sales WHERE id = 1 OR id = 1;
+sum INT
+9000000000000000000
+-- SELECT 1
+
+CREATE TABLE big (v INT);
+-- CREATE TABLE
+
+INSERT INTO big VALUES (9223372036854775807), (1);
+-- INSERT 2
+
+SELECT SUM(v) FROM big;
+-- ERROR 22003: sum is out of range for INT
+
+SELECT AVG(v) FROM big WHERE v = 1;
+avg DOUBLE
+1
+-- SELECT 1
+
+EXPLAIN SELECT region, SUM(amount) FROM sales WHERE id > 1 GROUP BY region ORDER BY region;
+plan VARCHAR
+Project (region, sum(amount))
+  Sort (region)
+    HashAggregate (sum(amount)) by (region)
+      Filter (id > 1)
+        SeqScan on sales
+-- EXPLAIN
+
+EXPLAIN SELECT COUNT(*) FROM sales;
+plan VARCHAR
+Project (count(*))
+  HashAggregate (count(*))
+    SeqScan on sales
+-- EXPLAIN
+
+CREATE TABLE regions (name VARCHAR(10) PRIMARY KEY, boss VARCHAR(10));
+-- CREATE TABLE
+
+INSERT INTO regions VALUES ('north', 'nn'), ('south', 'ss');
+-- INSERT 2
+
+SELECT r.boss, SUM(s.amount), COUNT(*) FROM sales s JOIN regions r ON s.region = r.name GROUP BY r.boss ORDER BY r.boss;
+boss VARCHAR | sum INT | count INT
+nn | 40 | 2
+ss | 20 | 2
+-- SELECT 2
+
+EXPLAIN SELECT r.boss, SUM(s.amount) FROM sales s JOIN regions r ON s.region = r.name GROUP BY r.boss ORDER BY r.boss;
+plan VARCHAR
+Project (r.boss, sum(s.amount))
+  Sort (r.boss)
+    HashAggregate (sum(s.amount)) by (r.boss)
+      IndexNestedLoopJoin
+        SeqScan on sales
+        IndexScan on regions using regions_pkey (name = s.region)
+-- EXPLAIN
+

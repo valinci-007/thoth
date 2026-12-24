@@ -158,28 +158,24 @@ func inOrder(n Node, keys []binder.OrderKey) bool {
 }
 
 func planSelect(s *binder.Select) (Node, error) {
-	var n Node
-	var at layout
+	n, at := planFrom(s)
 	if s.Grouped {
-		return nil, errs.New(errs.NotSupported, "aggregates are not supported yet")
-	}
-	switch len(s.Tables) {
-	case 0:
-		n, at = &Values{Rows: [][]binder.Expr{{}}}, layout{}
-		if len(s.Conds) > 0 {
-			n = &Filter{n, s.Conds}
+		aggs := make([]*binder.Agg, len(s.Aggs))
+		for i, a := range s.Aggs {
+			aggs[i] = &binder.Agg{Func: a.Func}
+			if a.Arg != nil {
+				aggs[i].Arg = at.resolve(a.Arg)
+			}
 		}
-	case 1:
-		n, at = scanTable(s.Tables[0].Info, 0, s.Conds), layout{0: 0}
-	default:
-		return nil, errs.New(errs.NotSupported, "joins are not supported yet")
+		n = &HashAggregate{n, at.resolveAll(s.GroupBy), aggs}
+		at = layout{binder.GroupTab: 0}
 	}
 	if len(s.OrderBy) > 0 {
 		keys := make([]binder.OrderKey, len(s.OrderBy))
 		for i, k := range s.OrderBy {
 			keys[i] = binder.OrderKey{Expr: at.resolve(k.Expr), Desc: k.Desc}
 		}
-		if !inOrder(n, keys) {
+		if s.Grouped || !inOrder(n, keys) {
 			n = &Sort{n, keys}
 		}
 	}
@@ -187,4 +183,120 @@ func planSelect(s *binder.Select) (Node, error) {
 		n = &Limit{n, *s.Limit}
 	}
 	return &Project{n, at.resolveAll(s.Items), s.Names}, nil
+}
+
+// planFrom joins the tables left to right and returns the layout of the
+// joined row. Every condition is applied as soon as its tables are there.
+func planFrom(s *binder.Select) (Node, layout) {
+	if len(s.Tables) == 0 {
+		var n Node = &Values{Rows: [][]binder.Expr{{}}}
+		if len(s.Conds) > 0 {
+			n = &Filter{n, s.Conds}
+		}
+		return n, layout{}
+	}
+	local := make([][]binder.Expr, len(s.Tables)) // conditions on one table
+	var joins []binder.Expr                       // on several
+	for _, c := range s.Conds {
+		set := map[int]bool{}
+		binder.Tables(c, set)
+		at := 0 // conditions without columns go to the first table
+		for t := range set {
+			at = t
+		}
+		if len(set) > 1 {
+			joins = append(joins, c)
+		} else {
+			local[at] = append(local[at], c)
+		}
+	}
+	n, at := scanTable(s.Tables[0].Info, 0, local[0]), layout{0: 0}
+	width := len(s.Tables[0].Info.Cols)
+	for i := 1; i < len(s.Tables); i++ {
+		var on, later []binder.Expr
+		for _, c := range joins {
+			set := map[int]bool{}
+			binder.Tables(c, set)
+			ready := true
+			for t := range set {
+				ready = ready && t <= i
+			}
+			if ready {
+				on = append(on, c)
+			} else {
+				later = append(later, c)
+			}
+		}
+		joins = later
+		inner := s.Tables[i].Info
+
+		// Rule: use an index on the joined table's column if there is one.
+		if ix, rest := joinIndex(inner, i, on, at); ix != nil {
+			at[i] = width
+			width += len(inner.Cols)
+			// The conditions on the inner table alone run on the joined row.
+			n = &IndexNestedLoopJoin{n, ix, at.resolveAll(append(rest, local[i]...))}
+			continue
+		}
+		if i == 1 {
+			first := s.Tables[0].Info
+			// The same with the first table as the inner one,
+			if ix, rest := joinIndex(first, 0, on, layout{1: 0}); ix != nil {
+				at = layout{1: 0, 0: len(inner.Cols)}
+				width += len(inner.Cols)
+				n = &IndexNestedLoopJoin{scanTable(inner, 1, local[1]), ix, at.resolveAll(append(rest, local[0]...))}
+				continue
+			}
+			// or else the smaller table as the inner one.
+			if pages(first) < pages(inner) {
+				at = layout{1: 0, 0: len(inner.Cols)}
+				width += len(inner.Cols)
+				n = &NestedLoopJoin{scanTable(inner, 1, local[1]), n, at.resolveAll(on)}
+				continue
+			}
+		}
+		at[i] = width
+		width += len(inner.Cols)
+		n = &NestedLoopJoin{n, scanTable(inner, i, local[i]), at.resolveAll(on)}
+	}
+	return n, at
+}
+
+func pages(t *catalog.TableInfo) uint32 {
+	if t.Heap == nil {
+		return 0
+	}
+	return t.Heap.Pages()
+}
+
+// joinIndex finds a condition "inner column = expression over the outer row"
+// whose inner column has an index, a unique one if possible.
+func joinIndex(t *catalog.TableInfo, tab int, on []binder.Expr, outer layout) (*IndexScan, []binder.Expr) {
+	var best *IndexScan
+	var rest []binder.Expr
+	for i, c := range on {
+		cmp, ok := c.(*binder.Cmp)
+		if !ok || cmp.Op != "=" {
+			continue
+		}
+		for _, side := range [][2]binder.Expr{{cmp.L, cmp.R}, {cmp.R, cmp.L}} {
+			col, ok := side[0].(*binder.Col)
+			if !ok || col.Tab != tab {
+				continue
+			}
+			set := map[int]bool{}
+			binder.Tables(side[1], set)
+			if set[tab] {
+				continue
+			}
+			for _, ix := range t.Indexes {
+				if ix.Col == col.Idx && (best == nil || ix.Unique && !best.Index.Unique) {
+					key := outer.resolve(side[1])
+					best = &IndexScan{Table: t, Index: ix, Lo: key, Hi: key, LoInc: true, HiInc: true}
+					rest = append(on[:i:i], on[i+1:]...)
+				}
+			}
+		}
+	}
+	return best, rest
 }

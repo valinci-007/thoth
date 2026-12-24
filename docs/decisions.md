@@ -73,3 +73,10 @@ Nothing here changes an on-disk format, a WAL record or a wire message from the 
 - CREATE INDEX sorts all entries and builds the tree bottom up.
 - An INT column compared with a DOUBLE constant is compared as DOUBLE and does not use the index.
 - The index behind a PRIMARY KEY is named `<table>_pkey` and cannot be dropped on its own.
+
+## M9 Joins and aggregates
+
+- Tables join left to right. For each one the planner first looks for an index on the joined table, then (for the first join) for one on the first table with the roles swapped, and only then falls back to a nested loop with the smaller table inside.
+- A nested-loop join keeps the inner rows in memory after the first pass, up to `sort_mem_mb`. Beyond that it reads the inner side again for each outer row.
+- Conditions on the inner table alone show up on the join in EXPLAIN when the join uses an index, because they run on the joined row.
+- SUM of INT is INT and reports an overflow (22003); AVG is always DOUBLE. Aggregates skip NULLs, and without rows all but COUNT return NULL.

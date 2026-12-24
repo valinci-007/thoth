@@ -1,0 +1,146 @@
+CREATE TABLE city (id INT PRIMARY KEY, name VARCHAR(20), country VARCHAR(2));
+-- CREATE TABLE
+
+CREATE TABLE person (id INT, name VARCHAR(20), city_id INT, boss INT);
+-- CREATE TABLE
+
+CREATE TABLE country (code VARCHAR(2), label VARCHAR(20));
+-- CREATE TABLE
+
+INSERT INTO city VALUES (1, 'Bengaluru', 'IN'), (2, 'Oslo', 'NO'), (3, 'Kochi', 'IN'), (4, 'Lima', 'PE');
+-- INSERT 4
+
+INSERT INTO person VALUES (10, 'asha', 1, NULL), (11, 'ravi', 1, 10), (12, 'kari', 2, 10), (13, 'nila', 3, 11), (14, 'sam', NULL, 11), (15, 'zoe', 99, 12);
+-- INSERT 6
+
+INSERT INTO country VALUES ('IN', 'India'), ('NO', 'Norway');
+-- INSERT 2
+
+SELECT p.name, c.name FROM person p JOIN city c ON p.city_id = c.id ORDER BY p.id;
+name VARCHAR | name VARCHAR
+asha | Bengaluru
+ravi | Bengaluru
+kari | Oslo
+nila | Kochi
+-- SELECT 4
+
+SELECT p.name, c.name FROM city c INNER JOIN person p ON c.id = p.city_id AND c.country = 'IN' ORDER BY p.id;
+name VARCHAR | name VARCHAR
+asha | Bengaluru
+ravi | Bengaluru
+nila | Kochi
+-- SELECT 3
+
+SELECT p.name, b.name AS boss FROM person p JOIN person b ON p.boss = b.id ORDER BY p.id;
+name VARCHAR | boss VARCHAR
+ravi | asha
+kari | asha
+nila | ravi
+sam | ravi
+zoe | kari
+-- SELECT 5
+
+SELECT p.name, c.name, k.label FROM person p JOIN city c ON p.city_id = c.id JOIN country k ON k.code = c.country WHERE k.label <> 'Norway' ORDER BY p.name DESC;
+name VARCHAR | name VARCHAR | label VARCHAR
+ravi | Bengaluru | India
+nila | Kochi | India
+asha | Bengaluru | India
+-- SELECT 3
+
+SELECT a.id, b.id FROM city a JOIN city b ON a.id < b.id WHERE b.id <= 3 ORDER BY a.id, b.id;
+id INT | id INT
+1 | 2
+1 | 3
+2 | 3
+-- SELECT 3
+
+SELECT * FROM city c JOIN country k ON c.country = k.code WHERE c.id = 2;
+id INT | name VARCHAR | country VARCHAR | code VARCHAR | label VARCHAR
+2 | Oslo | NO | NO | Norway
+-- SELECT 1
+
+SELECT k.* FROM city c JOIN country k ON c.country = k.code WHERE c.id = 2;
+code VARCHAR | label VARCHAR
+NO | Norway
+-- SELECT 1
+
+SELECT c.id FROM city c JOIN country k ON TRUE WHERE c.id = 1;
+id INT
+1
+1
+-- SELECT 2
+
+SELECT name FROM person p JOIN city c ON p.city_id = c.id;
+-- ERROR 42702: column "name" is ambiguous
+
+SELECT p.name FROM person p JOIN city p ON p.city_id = p.id;
+-- ERROR 42712: table name "p" appears twice; give one an alias
+
+SELECT p.name FROM person p JOIN city c ON p.city_id = k.code JOIN country k ON TRUE;
+-- ERROR 42P01: table "k" is not in the FROM clause
+
+EXPLAIN SELECT p.name, c.name FROM person p JOIN city c ON p.city_id = c.id;
+plan VARCHAR
+Project (p.name, c.name)
+  IndexNestedLoopJoin
+    SeqScan on person
+    IndexScan on city using city_pkey (id = p.city_id)
+-- EXPLAIN
+
+EXPLAIN SELECT p.name, c.name FROM city c JOIN person p ON p.city_id = c.id;
+plan VARCHAR
+Project (p.name, c.name)
+  IndexNestedLoopJoin
+    SeqScan on person
+    IndexScan on city using city_pkey (id = p.city_id)
+-- EXPLAIN
+
+EXPLAIN SELECT p.name FROM person p JOIN city c ON p.city_id = c.id WHERE p.id > 10 AND c.country = 'IN' AND p.name <> c.name;
+plan VARCHAR
+Project (p.name)
+  IndexNestedLoopJoin (p.name <> c.name AND c.country = 'IN')
+    Filter (p.id > 10)
+      SeqScan on person
+    IndexScan on city using city_pkey (id = p.city_id)
+-- EXPLAIN
+
+EXPLAIN SELECT p.name FROM person p JOIN country k ON p.name = k.label;
+plan VARCHAR
+Project (p.name)
+  NestedLoopJoin (p.name = k.label)
+    SeqScan on person
+    SeqScan on country
+-- EXPLAIN
+
+EXPLAIN SELECT p.name FROM person p JOIN city c ON p.city_id = c.id JOIN country k ON k.code = c.country WHERE k.label = 'India' ORDER BY p.name LIMIT 3;
+plan VARCHAR
+Project (p.name)
+  Limit (3)
+    Sort (p.name)
+      NestedLoopJoin (k.code = c.country)
+        IndexNestedLoopJoin
+          SeqScan on person
+          IndexScan on city using city_pkey (id = p.city_id)
+        Filter (k.label = 'India')
+          SeqScan on country
+-- EXPLAIN
+
+CREATE INDEX person_city ON person (city_id);
+-- CREATE INDEX
+
+EXPLAIN SELECT p.name, c.name FROM city c JOIN person p ON p.city_id = c.id;
+plan VARCHAR
+Project (p.name, c.name)
+  IndexNestedLoopJoin
+    SeqScan on city
+    IndexScan on person using person_city (city_id = c.id)
+-- EXPLAIN
+
+SELECT p.name, c.name FROM city c JOIN person p ON p.city_id = c.id ORDER BY p.id;
+name VARCHAR | name VARCHAR
+asha | Bengaluru
+ravi | Bengaluru
+kari | Oslo
+nila | Kochi
+-- SELECT 4
+

@@ -52,6 +52,26 @@ type (
 		Child Node
 		N     int64
 	}
+	// NestedLoopJoin pairs every outer row with every inner row. Its rows are
+	// the outer columns followed by the inner ones.
+	NestedLoopJoin struct {
+		Outer, Inner Node
+		Conds        []binder.Expr
+	}
+	// IndexNestedLoopJoin looks up the inner rows of each outer row through an
+	// index. The bounds of Inner refer to the outer row.
+	IndexNestedLoopJoin struct {
+		Outer Node
+		Inner *IndexScan
+		Conds []binder.Expr // checked on the joined row
+	}
+	// HashAggregate groups rows by Keys and computes Aggs. Its rows are the
+	// keys followed by the aggregates. Without keys it returns one row.
+	HashAggregate struct {
+		Child Node
+		Keys  []binder.Expr
+		Aggs  []*binder.Agg
+	}
 	// Insert stores the child's rows.
 	Insert struct {
 		Child Node
@@ -70,17 +90,20 @@ type (
 	}
 )
 
-func (*SeqScan) Children() []Node   { return nil }
-func (*IndexScan) Children() []Node { return nil }
-func (*ViewScan) Children() []Node  { return nil }
-func (*Values) Children() []Node    { return nil }
-func (n *Filter) Children() []Node  { return []Node{n.Child} }
-func (n *Project) Children() []Node { return []Node{n.Child} }
-func (n *Sort) Children() []Node    { return []Node{n.Child} }
-func (n *Limit) Children() []Node   { return []Node{n.Child} }
-func (n *Insert) Children() []Node  { return []Node{n.Child} }
-func (n *Update) Children() []Node  { return []Node{n.Child} }
-func (n *Delete) Children() []Node  { return []Node{n.Child} }
+func (*SeqScan) Children() []Node               { return nil }
+func (*IndexScan) Children() []Node             { return nil }
+func (*ViewScan) Children() []Node              { return nil }
+func (*Values) Children() []Node                { return nil }
+func (n *Filter) Children() []Node              { return []Node{n.Child} }
+func (n *Project) Children() []Node             { return []Node{n.Child} }
+func (n *Sort) Children() []Node                { return []Node{n.Child} }
+func (n *Limit) Children() []Node               { return []Node{n.Child} }
+func (n *NestedLoopJoin) Children() []Node      { return []Node{n.Outer, n.Inner} }
+func (n *IndexNestedLoopJoin) Children() []Node { return []Node{n.Outer, n.Inner} }
+func (n *HashAggregate) Children() []Node       { return []Node{n.Child} }
+func (n *Insert) Children() []Node              { return []Node{n.Child} }
+func (n *Update) Children() []Node              { return []Node{n.Child} }
+func (n *Delete) Children() []Node              { return []Node{n.Child} }
 
 func (n *SeqScan) Label() string { return "SeqScan on " + n.Table.Name }
 func (n *IndexScan) Label() string {
@@ -125,7 +148,26 @@ func (n *Sort) Label() string {
 	}
 	return "Sort (" + strings.Join(s, ", ") + ")"
 }
-func (n *Limit) Label() string  { return fmt.Sprintf("Limit (%d)", n.N) }
+func (n *Limit) Label() string { return fmt.Sprintf("Limit (%d)", n.N) }
+func joinLabel(name string, conds []binder.Expr) string {
+	if len(conds) == 0 {
+		return name
+	}
+	return name + " (" + binder.JoinConjuncts(conds) + ")"
+}
+func (n *NestedLoopJoin) Label() string      { return joinLabel("NestedLoopJoin", n.Conds) }
+func (n *IndexNestedLoopJoin) Label() string { return joinLabel("IndexNestedLoopJoin", n.Conds) }
+func (n *HashAggregate) Label() string {
+	var s []string
+	for _, a := range n.Aggs {
+		s = append(s, a.String())
+	}
+	l := "HashAggregate (" + strings.Join(s, ", ") + ")"
+	if len(n.Keys) > 0 {
+		l += " by (" + exprList(n.Keys) + ")"
+	}
+	return l
+}
 func (n *Insert) Label() string { return "Insert into " + n.Table.Name }
 func (n *Update) Label() string {
 	var s []string
