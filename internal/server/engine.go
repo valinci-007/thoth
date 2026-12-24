@@ -4,6 +4,9 @@ package server
 
 import (
 	"fmt"
+	"log/slog"
+	"sync"
+	"sync/atomic"
 
 	"thoth/internal/access"
 	"thoth/internal/binder"
@@ -16,6 +19,7 @@ import (
 	"thoth/internal/sql"
 	"thoth/internal/storage"
 	"thoth/internal/txn"
+	"thoth/internal/wire"
 )
 
 // Result is the outcome of one statement: rows for SELECT and EXPLAIN, and a
@@ -46,7 +50,17 @@ type Engine struct {
 	pool *buffer.Pool
 	mgr  *txn.Manager
 	cat  *catalog.Catalog
+	log  *slog.Logger
+
+	sessions atomic.Uint64
+	single   sync.Mutex // one statement at a time until milestone 6
 }
+
+// Option adjusts how an engine is opened.
+type Option func(*Engine)
+
+// WithLogger sends the engine's log somewhere; the default discards it.
+func WithLogger(l *slog.Logger) Option { return func(e *Engine) { e.log = l } }
 
 // InitDatabase creates a data directory with the system tables.
 func InitDatabase(dir string) error {
@@ -69,7 +83,7 @@ func InitDatabase(dir string) error {
 }
 
 // OpenEngine opens a data directory.
-func OpenEngine(dir string, cfg config.Config) (*Engine, error) {
+func OpenEngine(dir string, cfg config.Config, opts ...Option) (*Engine, error) {
 	ctl, err := storage.ReadControl(dir)
 	if err != nil {
 		return nil, err
@@ -78,7 +92,10 @@ func OpenEngine(dir string, cfg config.Config) (*Engine, error) {
 	if err != nil {
 		return nil, err
 	}
-	e := &Engine{cfg: cfg, disk: disk}
+	e := &Engine{cfg: cfg, disk: disk, log: slog.New(slog.DiscardHandler)}
+	for _, o := range opts {
+		o(e)
+	}
 	e.pool = buffer.New(disk, cfg.BufferPoolMB<<20/storage.PageSize)
 	e.mgr = txn.NewManager(ctl.NextTxid)
 	t := e.mgr.Begin()
@@ -102,11 +119,24 @@ func (e *Engine) Close() error {
 
 // Session is one client's state.
 type Session struct {
-	ID uint64
+	ID     uint64
+	Remote string
 }
 
 // NewSession starts a session.
-func (e *Engine) NewSession() *Session { return &Session{} }
+func (e *Engine) NewSession() *Session { return &Session{ID: e.sessions.Add(1)} }
+
+// EndSession releases a session's resources.
+func (e *Engine) EndSession(s *Session) {}
+
+// Cancel makes a session's running statement fail soon.
+func (e *Engine) Cancel(s *Session) {}
+
+// InTxn reports whether the session is inside BEGIN ... COMMIT.
+func (s *Session) InTxn() bool { return false }
+
+// State is the transaction state byte that Ready carries.
+func (s *Session) State() byte { return wire.StateIdle }
 
 // Execute runs every statement in the text and returns their results. It
 // stops at the first error, returning the results so far with it.
@@ -145,6 +175,8 @@ func (e *Engine) ExecuteTo(s *Session, text string, out Sink) error {
 }
 
 func (e *Engine) statement(s *Session, p sql.Parsed, out Sink) error {
+	e.single.Lock()
+	defer e.single.Unlock()
 	t := e.mgr.Begin()
 	tag, err := e.run(s, t, p.Stmt, out)
 	if err != nil {

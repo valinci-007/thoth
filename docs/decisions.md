@@ -31,3 +31,12 @@ Nothing here changes an on-disk format, a WAL record or a wire message from the 
 - All statements of one Query are parsed before the first one runs, so a syntax error anywhere means nothing ran.
 - Extra error codes beyond the plan's list are in `internal/errs`.
 - Ids of user tables, indexes and files start at 16.
+
+## M5 Network
+
+- The clear-text password stays for v1, as planned: the server listens on 127.0.0.1 by default. A challenge-response login would be the first change before listening more widely.
+- 28P01 (wrong user or password) joins the error code list.
+- The first frame of a connection may be at most 64 KB, since the client has not logged in yet.
+- `thoth start` runs in the foreground. The PID file `data/thoth.pid` is also a lock, so two servers cannot open the same directory. The lock works on macOS and Linux.
+- At shutdown, idle sessions close at once. Sessions that are running a statement or are inside a transaction get up to 30 s.
+- `thoth shell` also takes `-c "SQL"` and piped input, and exits with status 1 if a statement failed.
