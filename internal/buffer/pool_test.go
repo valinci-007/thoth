@@ -166,7 +166,7 @@ func TestDropFile(t *testing.T) {
 	pg, _ := p.NewPage(1)
 	fill(pg.Data, 5)
 	p.Unpin(pg, true)
-	if err := p.DropFile(1); err != nil {
+	if err := p.DropFile(0, 1); err != nil {
 		t.Fatal(err)
 	}
 	if p.Disk().FileExists(1) || p.DirtyPages() != 0 {

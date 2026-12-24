@@ -368,9 +368,34 @@ func (p *Pool) FlushAll() error {
 	return nil
 }
 
-// DropFile forgets the file's pages without writing them and removes the
-// file. No one may fetch pages of the file any more.
-func (p *Pool) DropFile(fileID uint32) error {
+// CreateFile logs and creates a data file.
+func (p *Pool) CreateFile(txid uint64, fileID uint32) error {
+	if p.log != nil {
+		if _, err := p.log.Append(wal.Record{Type: wal.FileCreate, Txid: txid, Page: storage.PageID{File: fileID}}); err != nil {
+			return err
+		}
+	}
+	return p.disk.CreateFile(fileID)
+}
+
+// DropFile logs the removal, forgets the file's pages without writing them
+// and deletes the file. No one may fetch pages of the file any more.
+func (p *Pool) DropFile(txid uint64, fileID uint32) error {
+	if p.log != nil {
+		lsn, err := p.log.Append(wal.Record{Type: wal.FileDrop, Txid: txid, Page: storage.PageID{File: fileID}})
+		if err != nil {
+			return err
+		}
+		if err := p.log.Flush(lsn); err != nil {
+			return err
+		}
+	}
+	return p.ForgetFile(fileID)
+}
+
+// ForgetFile discards the file's pages and deletes it without logging
+// (recovery uses it to redo a FILE_DROP).
+func (p *Pool) ForgetFile(fileID uint32) error {
 	for {
 		busy := false
 		p.mu.Lock()
