@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 )
 
 // ErrCorrupt is returned when a page read from disk fails its CRC check.
@@ -38,7 +39,7 @@ type DiskManager struct {
 
 	Faults FaultInjector
 
-	Reads, Writes uint64 // statistics, guarded by mu
+	Reads, Writes atomic.Uint64 // pages read and written
 }
 
 // OpenDiskManager opens all data files in dataDir/base.
@@ -205,9 +206,7 @@ func (d *DiskManager) ReadPage(id PageID, buf []byte) error {
 	if err != nil {
 		return err
 	}
-	d.mu.Lock()
-	d.Reads++
-	d.mu.Unlock()
+	d.Reads.Add(1)
 	n, err := df.f.ReadAt(buf[:PageSize], int64(id.Page)*PageSize)
 	if n < PageSize {
 		clear(buf[n:PageSize])
@@ -239,9 +238,7 @@ func (d *DiskManager) WritePage(id PageID, buf []byte) error {
 			return nil
 		}
 	}
-	d.mu.Lock()
-	d.Writes++
-	d.mu.Unlock()
+	d.Writes.Add(1)
 	_, err = df.f.WriteAt(out[:PageSize], int64(id.Page)*PageSize)
 	if err != nil {
 		return err
