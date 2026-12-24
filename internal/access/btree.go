@@ -219,6 +219,9 @@ func (t *BTree) insertSplitting(e []byte) error {
 	if storage.TotalFree(leaf.Data) >= len(e)+storage.SlotSize {
 		return t.insertAt(leaf, e) // someone else has split it meanwhile
 	}
+	if bytes.Equal(storage.Item(leaf.Data, lowerBound(leaf.Data, e)), e) {
+		return nil // already there, so nothing to split for
+	}
 
 	// Build the new page images first, then log and install them together.
 	var pages []*buffer.Page

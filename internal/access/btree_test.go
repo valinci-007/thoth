@@ -235,3 +235,19 @@ func TestAscendingInsertsPackPages(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// Inserting an entry twice keeps one copy, also when its leaf is full.
+func TestInsertTwice(t *testing.T) {
+	tr := newTree(t, 100, &Column{Type: TypeInt})
+	const n = 3000
+	for round := 0; round < 2; round++ {
+		for i := 0; i < n; i++ {
+			if err := tr.Insert(EncodeKey(Int(int64(i))), rid(1, 1)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if got, err := tr.Check(); err != nil || got != n {
+		t.Fatalf("%d entries, want %d, err %v", got, n, err)
+	}
+}
